@@ -11,10 +11,13 @@
 #include <floattetwild/Logger.hpp>
 
 #include <igl/Timer.h>
+#include <geogram/mesh/mesh_reorder.h>
 
 #include <iterator>
 #include <algorithm>
 #include <bitset>
+#include <numeric>
+#include <random>
 
 #include <floattetwild/Predicates.hpp>
 
@@ -24,6 +27,24 @@
 
 namespace floatTetWild {
 	namespace {
+        GEO::vector<GEO::index_t> deterministic_brio_order(const std::vector<double>& points) {
+            const GEO::index_t count = static_cast<GEO::index_t>(points.size() / 3);
+            GEO::vector<GEO::index_t> order(count);
+            std::iota(order.begin(), order.end(), GEO::index_t(0));
+            std::mt19937 generator(42);
+            std::shuffle(order.begin(), order.end(), generator);
+
+            // Match Geogram's BRIO levels while using a reproducible seed.
+            GEO::index_t end = count;
+            while (end > 64) {
+                const GEO::index_t next = end / 8;
+                GEO::compute_Hilbert_order(count, points.data(), order, next, end, 3);
+                end = next;
+            }
+            GEO::compute_Hilbert_order(count, points.data(), order, 0, end, 3);
+            return order;
+        }
+
         void
         get_bb_corners(const Parameters &params, const std::vector<Vector3> &vertices, Vector3 &min, Vector3 &max) {
             min = vertices.front();
@@ -192,30 +213,21 @@ namespace floatTetWild {
 
         const int n_pts = input_vertices.size() + boxpoints.size() + voxel_points.size();
         tet_vertices.resize(n_pts);
-//        std::vector<double> V_d;
-//        V_d.resize(n_pts * 3);
 
-        size_t index = 0;
         int offset = 0;
         for (int i = 0; i < input_vertices.size(); i++) {
             tet_vertices[offset + i].pos = input_vertices[i];
             // tet_vertices[offset + i].is_on_surface = true;
-//            for (int j = 0; j < 3; j++)
-//                V_d[index++] = input_vertices[i](j);
         }
         offset += input_vertices.size();
         for (int i = 0; i < boxpoints.size(); i++) {
             tet_vertices[i + offset].pos = boxpoints[i];
             // tet_vertices[i + offset].is_on_bbox = true;
-//            for (int j = 0; j < 3; j++)
-//                V_d[index++] = boxpoints[i](j);
         }
         offset += boxpoints.size();
         for (int i = 0; i < voxel_points.size(); i++) {
             tet_vertices[i + offset].pos = voxel_points[i];
             // tet_vertices[i + offset].is_on_bbox = false;
-//            for (int j = 0; j < 3; j++)
-//                V_d[index++] = voxel_points[i](j);
         }
 
         std::vector<double> V_d;
@@ -227,19 +239,61 @@ namespace floatTetWild {
 
         GEO::Delaunay::initialize();
         GEO::Delaunay_var T = GEO::Delaunay::create(3, "BDEL");
+#ifdef FLOAT_TETWILD_USE_TBB
+        const bool single_threaded = params.num_threads == 1;
+#else
+        const bool single_threaded = true;
+#endif
+        GEO::vector<GEO::index_t> insertion_order;
+        if (single_threaded) {
+            // Geogram's built-in BRIO ordering is seeded from std::random_device.
+            insertion_order = deterministic_brio_order(V_d);
+            std::vector<double> reordered_points(V_d.size());
+            for (GEO::index_t i = 0; i < insertion_order.size(); ++i)
+                for (int j = 0; j < 3; ++j)
+                    reordered_points[static_cast<size_t>(i) * 3 + j] =
+                      V_d[static_cast<size_t>(insertion_order[i]) * 3 + j];
+            V_d.swap(reordered_points);
+            T->set_reorder(false);
+        }
         T->set_vertices(n_pts, V_d.data());
         //
         tets.resize(T->nb_cells());
         const auto &tet2v = T->cell_to_v();
         for (int i = 0; i < T->nb_cells(); i++) {
             for (int j = 0; j < 4; ++j) {
-                const int v_id = tet2v[i * 4 + j];
+                int v_id = tet2v[i * 4 + j];
+                if (single_threaded)
+                    v_id = static_cast<int>(insertion_order[v_id]);
 
                 tets[i][j] = v_id;
-                tet_vertices[v_id].conn_tets.push_back(i);
             }
             std::swap(tets[i][1], tets[i][3]);
         }
+
+        // Point-location hints can change cell order and vertex permutations.
+        if (single_threaded) {
+            for (auto& tet : tets) {
+                bool odd = false;
+                for (int i = 0; i < 4; ++i) {
+                    for (int j = i + 1; j < 4; ++j) {
+                        if (tet[i] > tet[j]) {
+                            std::swap(tet[i], tet[j]);
+                            odd = !odd;
+                        }
+                    }
+                }
+                if (odd)
+                    std::swap(tet[2], tet[3]);
+            }
+            std::sort(tets.begin(), tets.end(), [](const MeshTet& a, const MeshTet& b) {
+                return std::lexicographical_compare(a.indices.data(), a.indices.data() + 4,
+                                                    b.indices.data(), b.indices.data() + 4);
+            });
+        }
+        for (int i = 0; i < tets.size(); ++i)
+            for (int j = 0; j < 4; ++j)
+                tet_vertices[tets[i][j]].conn_tets.push_back(i);
 
         for (int i = 0; i < mesh.tets.size(); i++) {
             auto &t = mesh.tets[i];

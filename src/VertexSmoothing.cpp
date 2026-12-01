@@ -11,115 +11,43 @@
 
 #include <floattetwild/MeshImprovement.h>
 #ifdef FLOAT_TETWILD_USE_TBB
-#include <tbb/task_scheduler_init.h>
-#include <tbb/parallel_for.h>
-#include <tbb/atomic.h>
+#include <tbb/blocked_range.h>
+#include <tbb/parallel_reduce.h>
 #endif
 
 void floatTetWild::vertex_smoothing(Mesh& mesh, const AABBWrapper& tree){
     auto &tets = mesh.tets;
     auto &tet_vertices = mesh.tet_vertices;
 
-#ifdef FLOAT_TETWILD_USE_TBB
-    //TODO atomic<int> conunter
-    int counter = 0;
-    int suc_counter = 0;
-    int suc_counter_sf = 0;
-#else
-    int counter = 0;
-    int suc_counter = 0;
-    int suc_counter_sf = 0;
-#endif
-
-    const auto smooth_one = [&](const int v_id){
+    const auto smooth_one = [&](const int v_id) -> int {
         if (tet_vertices[v_id].is_removed)
-            return;
+            return 0;
         if (tet_vertices[v_id].is_freezed)
-            return;
+            return 0;
         if (tet_vertices[v_id].is_on_bbox)
-            return;
-        counter++;
+            return 0;
 
         ////newton
         Vector3 p;
         if (!find_new_pos(mesh, v_id, p))
-            return;
-
-//        for (int t_id: tet_vertices[v_id].conn_tets) {
-////            if (is_inverted(mesh, t_id)) {
-//            int j = mesh.tets[t_id].find(v_id);
-//            if(is_inverted(mesh, t_id, j, p)){
-//                cout << "smoothing " << v_id << endl;
-//                cout << t_id << endl;
-//                cout<<tet_vertices[v_id].is_on_surface<<endl;
-//                cout<<tet_vertices[v_id].is_on_boundary<<endl;
-//                //pausee();
-//
-//
-//                std::vector<std::array<Scalar, 12>> Ts;
-//                std::vector<int> js;
-//                for (int t_id:tet_vertices[v_id].conn_tets) {
-//                    int j = tets[t_id].find(v_id);
-//
-//                    bool is_inv = false;
-//                    if (is_inverted(tet_vertices[tets[t_id][j]], tet_vertices[tets[t_id][(j + 1) % 4]],
-//                                    tet_vertices[tets[t_id][(j + 2) % 4]], tet_vertices[tets[t_id][(j + 3) % 4]])) {
-//                        is_inv = true;
-//                    }
-//
-//                    cout<<t_id<<" "<<j<<endl;
-//                    cout<<tets[t_id][0]<<" "<<tets[t_id][1]<<" "<<tets[t_id][2]<<" "<<tets[t_id][3]<<endl;
-//                    if(is_inv) {
-//                        if (is_inverted(tet_vertices[tets[t_id][j]], tet_vertices[tets[t_id][(j + 1) % 4]],
-//                                        tet_vertices[tets[t_id][(j + 3) % 4]], tet_vertices[tets[t_id][(j + 2) % 4]])) {
-//                            cout << "is_inverted 0" << endl;
-//                        }
-//                        if (is_inverted(p, tet_vertices[tets[t_id][(j + 1) % 4]],
-//                                        tet_vertices[tets[t_id][(j + 3) % 4]], tet_vertices[tets[t_id][(j + 2) % 4]])) {
-//                            cout<<"is_inverted 1"<<endl;
-//                        }
-//                        if (is_inverted(mesh, t_id, j, p)) {
-//                            cout<<"is_inverted 2"<<endl;
-//                        }
-//                    } else {
-//                        if (is_inverted(tet_vertices[tets[t_id][j]], tet_vertices[tets[t_id][(j + 1) % 4]],
-//                                        tet_vertices[tets[t_id][(j + 2) % 4]], tet_vertices[tets[t_id][(j + 3) % 4]])) {
-//                            cout << "is_inverted 0" << endl;
-//                        }
-//                        if (is_inverted(p, tet_vertices[tets[t_id][(j + 1) % 4]],
-//                                        tet_vertices[tets[t_id][(j + 2) % 4]], tet_vertices[tets[t_id][(j + 3) % 4]])) {
-//                            cout<<"is_inverted 1"<<endl;
-//                        }
-//                        if (is_inverted(mesh, t_id, j, p)) {
-//                            cout<<"is_inverted 2"<<endl;
-//                        }
-//                    }
-//                }
-//
-//                //pausee();
-//            }
-//        }
+            return 1;
 
         ////check
         //envelope
         std::vector<Scalar> new_qs;
         if (tet_vertices[v_id].is_on_boundary) {
             if (!project_and_check(mesh, v_id, p, tree, false, new_qs))
-                return;
+                return 1;
             if (is_out_boundary_envelope(mesh, v_id, p, tree))
-                return;
+                return 1;
             else if (is_out_envelope(mesh, v_id, p, tree))
-                return;
-            suc_counter_sf++;
+                return 1;
         } else if (tet_vertices[v_id].is_on_surface) {
             if (!project_and_check(mesh, v_id, p, tree, true, new_qs))
-                return;
+                return 1;
             if (is_out_envelope(mesh, v_id, p, tree))
-                return;
-            suc_counter_sf++;
+                return 1;
         }
-        suc_counter++;
-
 
         ////real update
         tet_vertices[v_id].pos = p;
@@ -132,29 +60,45 @@ void floatTetWild::vertex_smoothing(Mesh& mesh, const AABBWrapper& tree){
             else
                 tets[t_id].quality = get_quality(mesh, t_id);
         }
+        return 2;
     };
 
+    using Counts = std::array<size_t, 2>;
+    const auto add_result = [](Counts& counts, int result) {
+        counts[0] += result != 0;
+        counts[1] += result == 2;
+    };
+    Counts counts = {{0, 0}};
 #ifdef FLOAT_TETWILD_USE_TBB
     std::vector<std::vector<int>> concurrent_sets;
     std::vector<int> serial_set;
-    // mesh.one_ring_vertex_sets(tbb::task_scheduler_init::default_num_threads()*2, concurrent_sets, serial_set);
     mesh.one_ring_vertex_sets(mesh.params.num_threads*2, concurrent_sets, serial_set);
 
     for(const auto &s : concurrent_sets){
-        tbb::parallel_for( size_t(0), size_t(s.size()), [&]( size_t i ){
-        // for(int i = 0; i < s.size(); ++i)
-            smooth_one(s[i]);
-        });
+        const Counts set_counts = tbb::parallel_reduce(
+            tbb::blocked_range<size_t>(0, s.size()), Counts{{0, 0}},
+            [&](const tbb::blocked_range<size_t>& range, Counts local) {
+                for (size_t i = range.begin(); i != range.end(); ++i)
+                    add_result(local, smooth_one(s[i]));
+                return local;
+            },
+            [](Counts left, const Counts& right) {
+                left[0] += right[0];
+                left[1] += right[1];
+                return left;
+            });
+        counts[0] += set_counts[0];
+        counts[1] += set_counts[1];
     }
 
     for (size_t v_id : serial_set)
-        smooth_one(v_id);
+        add_result(counts, smooth_one(v_id));
 #else
     for (size_t v_id = 0; v_id < tet_vertices.size(); v_id++)
-        smooth_one(v_id);
+        add_result(counts, smooth_one(v_id));
 #endif
 
-    cout<<"success = "<<suc_counter<<"("<<counter<<")"<<endl;
+    cout<<"success = "<<counts[1]<<"("<<counts[0]<<")"<<endl;
 }
 
 bool floatTetWild::project_and_check(Mesh& mesh, int v_id, Vector3& p, const AABBWrapper& tree, bool is_sf, std::vector<Scalar>& new_qs) {
@@ -203,6 +147,7 @@ bool floatTetWild::find_new_pos(Mesh& mesh, const int v_id, Vector3& x) {
     std::vector<int> js;
     js.reserve(tet_vertices[v_id].conn_tets.size());
     std::vector<std::array<Scalar, 12>> Ts;
+    Ts.reserve(tet_vertices[v_id].conn_tets.size());
     for (int t_id:tet_vertices[v_id].conn_tets) {
         int j = tets[t_id].find(v_id);
         js.push_back(j);

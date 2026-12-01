@@ -30,6 +30,7 @@ class MshSaver {
         };
 
     public:
+        // Throws ::PyMesh::RuntimeError for incomplete coordinates, elements, or component data.
         void save_mesh(const VectorF& nodes, const VectorI& elements, const VectorI& components, size_t dim, ElementType type);
         void save_header();
         void save_nodes(const VectorF& nodes);

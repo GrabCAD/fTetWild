@@ -2,20 +2,10 @@
 # Find Geogram and build it as part of the current build
 ################################################################################
 
-if(TARGET geogram)
-	return()
+set(GEOGRAM_SOURCE_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/external/trimmed/geogram/src/lib")
+if(NOT EXISTS "${GEOGRAM_SOURCE_INCLUDE_DIR}/geogram/basic/common.h")
+	message(FATAL_ERROR "The bundled Geogram is missing")
 endif()
-
-################################################################################
-
-set(GEOGRAM_SEARCH_PATHS ${FLOAT_TETWILD_EXTERNAL}/geogram)
-
-find_path(GEOGRAM_SOURCE_INCLUDE_DIR
-		geogram/basic/common.h
-		PATHS ${GEOGRAM_SEARCH_PATHS}
-		PATH_SUFFIXES src/lib
-		NO_DEFAULT_PATH
-)
 
 set(GEOGRAM_ROOT ${GEOGRAM_SOURCE_INCLUDE_DIR}/../..)
 
@@ -45,6 +35,17 @@ option(GEOGRAM_WITH_LUA "Built-in LUA interpreter" OFF)
 option(GEOGRAM_LIB_ONLY "Libraries only (no example programs/no viewer)" ON)
 option(GEOGRAM_WITH_FPG "Predicate generator (Sylvain Pion's FPG)" OFF)
 option(GEOGRAM_USE_SYSTEM_GLFW3 "Use the version of GLFW3 installed in the system if found" OFF)
+
+foreach(feature IN ITEMS GEOGRAM_WITH_GRAPHICS GEOGRAM_WITH_LEGACY_NUMERICS
+		GEOGRAM_WITH_HLBFGS GEOGRAM_WITH_TETGEN GEOGRAM_WITH_TRIANGLE
+		GEOGRAM_WITH_EXPLORAGRAM GEOGRAM_WITH_LUA GEOGRAM_WITH_FPG)
+	if(${feature})
+		message(FATAL_ERROR "${feature} is unavailable in the bundled Geogram")
+	endif()
+endforeach()
+if(NOT GEOGRAM_LIB_ONLY)
+	message(FATAL_ERROR "Geogram applications are unavailable in the bundled Geogram")
+endif()
 
 ################################################################################
 

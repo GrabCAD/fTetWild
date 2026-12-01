@@ -1,0 +1,116 @@
+Completed deletions
+===================
+
+These files were unused by this repository's configured build and mesher.
+Consumers that directly included or compiled files under src/external must
+replace those dependencies.
+
+3rdparty/geogram/
+3rdparty/libigl/
+  The original, Git-ignored dependency checkouts were removed. The build uses
+  the copies under src/external/trimmed instead. The complete Eigen source was
+  preserved in the bundled libigl tree.
+
+src/external/FastWindingNumber.cpp
+src/external/FastWindingNumber.hpp
+src/external/WindingNumber.h
+  Legacy fast winding-number implementation. The wrapper is neither built nor
+  called; WindingNumber.h is listed as an IDE source but is not included by
+  active code. The mesher uses libigl winding numbers.
+
+src/external/predicates.c
+  Not built or included; the active code uses libigl predicates.
+
+src/external/triangle_triangle_intersection_old.cpp
+  Not built or included; the build uses triangle_triangle_intersection.cpp.
+
+tests/main.cpp
+  Empty translation unit. Catch2::Catch2WithMain supplies the test entry point.
+
+The following copied files were unused by the bundled Geogram build:
+
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_ABF.cpp
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_ABF.h
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_atlas_maker.cpp
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_atlas_maker.h
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_global_param.cpp
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_global_param.h
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_LSCM.cpp
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_LSCM.h
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_param_packer.cpp
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_param_packer.h
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_param_validator.cpp
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_param_validator.h
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_PGP_2d.cpp
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_PGP_2d.h
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_segmentation.cpp
+src/external/trimmed/geogram/src/lib/geogram/parameterization/mesh_segmentation.h
+
+src/external/trimmed/geogram/src/lib/geogram/third_party/xatlas/README.md
+src/external/trimmed/geogram/src/lib/geogram/third_party/xatlas/xatlas.cpp
+src/external/trimmed/geogram/src/lib/geogram/third_party/xatlas/xatlas.h
+src/external/trimmed/geogram/src/lib/geogram/third_party/xatlas/OLD/xatlas.cpp
+src/external/trimmed/geogram/src/lib/geogram/third_party/xatlas/OLD/xatlas.h
+
+src/external/trimmed/geogram/src/lib/geogram/third_party/PoissonRecon/
+  The entire copied directory, including its LICENSE.txt, was removed.
+
+The following copied modules were also unused. TetGen and Triangle headers
+are included only behind feature guards; the bundled build rejects those
+features.
+
+src/external/trimmed/geogram/src/lib/geogram/basic/quaternion.cpp
+src/external/trimmed/geogram/src/lib/geogram/basic/quaternion.h
+src/external/trimmed/geogram/src/lib/geogram/delaunay/delaunay_tetgen.cpp
+src/external/trimmed/geogram/src/lib/geogram/delaunay/delaunay_tetgen.h
+src/external/trimmed/geogram/src/lib/geogram/delaunay/delaunay_triangle.cpp
+src/external/trimmed/geogram/src/lib/geogram/delaunay/delaunay_triangle.h
+src/external/trimmed/geogram/src/lib/geogram/image/image_rasterizer.cpp
+src/external/trimmed/geogram/src/lib/geogram/image/image_rasterizer.h
+src/external/trimmed/geogram/src/lib/geogram/image/morpho_math.cpp
+src/external/trimmed/geogram/src/lib/geogram/image/morpho_math.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_baking.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_baking.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_compare.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_compare.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_decimate.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_decimate.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_distance.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_distance.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_frame_field.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_frame_field.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_intersection.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_intersection.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_manifold_harmonics.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_manifold_harmonics.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_remesh.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_remesh.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_smoothing.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_smoothing.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_subdivision.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_subdivision.cpp.ff
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_subdivision.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_tetrahedralize.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/mesh_tetrahedralize.h
+src/external/trimmed/geogram/src/lib/geogram/mesh/triangle_intersection.cpp
+src/external/trimmed/geogram/src/lib/geogram/mesh/triangle_intersection.h
+src/external/trimmed/geogram/src/lib/geogram/points/co3ne.cpp
+src/external/trimmed/geogram/src/lib/geogram/points/co3ne.h
+src/external/trimmed/geogram/src/lib/geogram/points/principal_axes.cpp
+src/external/trimmed/geogram/src/lib/geogram/points/principal_axes.h
+
+src/external/trimmed/geogram/src/lib/geogram/third_party/gzstream/
+  The entire copied wrapper directory, including COPYING.LIB, was removed.
+src/external/trimmed/geogram/src/lib/geogram/third_party/zlib/compress.c
+src/external/trimmed/geogram/src/lib/geogram/third_party/zlib/uncompr.c
+  These convenience functions are unused; the remaining zlib implementation
+  is still needed for compressed Geogram files.
+
+The bundled libigl build disallows TetGen, so these copies were unused:
+
+src/external/trimmed/libigl/include/igl/copyleft/tetgen/mesh_to_tetgenio.cpp
+src/external/trimmed/libigl/include/igl/copyleft/tetgen/mesh_to_tetgenio.h
+src/external/trimmed/libigl/include/igl/copyleft/tetgen/tetgenio_to_tetmesh.cpp
+src/external/trimmed/libigl/include/igl/copyleft/tetgen/tetgenio_to_tetmesh.h
+src/external/trimmed/libigl/include/igl/copyleft/tetgen/tetrahedralize.cpp
+src/external/trimmed/libigl/include/igl/copyleft/tetgen/tetrahedralize.h

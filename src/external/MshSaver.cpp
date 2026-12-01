@@ -1,6 +1,7 @@
 /* This file is part of PyMesh. Copyright (c) 2015 by Qingnan Zhou */
 #include "MshSaver.h"
 
+#include <array>
 #include <cassert>
 #include <iostream>
 #include <sstream>
@@ -58,27 +59,27 @@ void MshSaver::save_header() {
 }
 
 void MshSaver::save_nodes(const VectorF& nodes) {
-    // Save nodes.
+    if ((m_dim != 2 && m_dim != 3) || nodes.size() % m_dim != 0)
+        throw ::PyMesh::RuntimeError("Node coordinates do not match the mesh dimension.");
+
     m_num_nodes = nodes.size() / m_dim;
     fout << "$Nodes" << std::endl;
     fout << m_num_nodes << std::endl;
     if (!m_binary) {
         for (size_t i=0; i<nodes.size(); i+=m_dim) {
-            const VectorF& v = nodes.segment(i,m_dim);
             int node_idx = i/m_dim+1;
-            fout << node_idx << " " << v[0] << " " << v[1] << " ";
+            fout << node_idx << " " << nodes[i] << " " << nodes[i + 1] << " ";
             if (m_dim == 2) {
-                fout << 0.0 << std::endl;
+                fout << 0.0 << '\n';
             } else {
-                fout << v[2] << std::endl;
+                fout << nodes[i + 2] << '\n';
             }
         }
     } else {
         for (size_t i=0; i<nodes.size(); i+=m_dim) {
-            const VectorF& v = nodes.segment(i,m_dim);
             int node_idx = i/m_dim+1;
             fout.write((char*)&node_idx, sizeof(int));
-            fout.write((char*)v.data(), sizeof(Float)*m_dim);
+            fout.write(reinterpret_cast<const char*>(nodes.data() + i), sizeof(Float)*m_dim);
 
             // for 2D shapes, z coordinate is always 0.
             if (m_dim == 2) {
@@ -114,7 +115,11 @@ void MshSaver::save_elements(
             throw ::PyMesh::NotImplementedError(err_msg.str());
         }
     }
+    if (elements.size() % nodes_per_element != 0)
+        throw ::PyMesh::RuntimeError("Element indices do not match the element type.");
     m_num_elements = elements.size() / nodes_per_element;
+    if (components.size() != 0 && static_cast<size_t>(components.size()) != m_num_elements)
+        throw ::PyMesh::RuntimeError("Component count does not match the element count.");
 
     // Save elements.
     fout << "$Elements" << std::endl;
@@ -127,17 +132,14 @@ void MshSaver::save_elements(
         if (!m_binary) {
             for (size_t i=0; i<elements.size(); i+=nodes_per_element) {
                 int elem_num = i/nodes_per_element + 1;
-                VectorI elem = elements.segment(i, nodes_per_element) +
-                               VectorI::Ones(nodes_per_element);
-
                 fout << elem_num << " " << elem_type << " " << tags << " ";
                 if(components.size() > 0)
                     fout << components[elem_num-1] << " " << components[elem_num-1] << " ";
 
                 for (size_t j=0; j<nodes_per_element; j++) {
-                    fout << elem[j] << " ";
+                    fout << elements[i + j] + 1 << " ";
                 }
-                fout << std::endl;
+                fout << '\n';
             }
         } else {
             fout.write((char*)&elem_type, sizeof(int));
@@ -145,8 +147,9 @@ void MshSaver::save_elements(
             fout.write((char*)&tags, sizeof(int));
             for (size_t i=0; i<elements.size(); i+=nodes_per_element) {
                 int elem_num = i/nodes_per_element + 1;
-                VectorI elem = elements.segment(i, nodes_per_element) +
-                               VectorI::Ones(nodes_per_element);
+                std::array<int, 8> elem;
+                for (size_t j=0; j<nodes_per_element; j++)
+                    elem[j] = elements[i + j] + 1;
 
                 fout.write((char*)&elem_num, sizeof(int));
                 if(components.size() > 0){
@@ -182,7 +185,7 @@ void MshSaver::save_scalar_field(const std::string& fieldname, const VectorF& fi
     } else {
         for (size_t i=0; i<m_num_nodes; i++) {
             int node_idx = i+1;
-            fout << node_idx << " " << field[i] << std::endl;
+            fout << node_idx << " " << field[i] << '\n';
         }
     }
     fout << "$EndNodeData" << std::endl;
@@ -221,13 +224,13 @@ void MshSaver::save_vector_field(const std::string& fieldname, const VectorF& fi
                      << " " << field[i*3]
                      << " " << field[i*3+1]
                      << " " << field[i*3+2]
-                     << std::endl;
+                     << '\n';
             } else if (m_dim == 2) {
                 fout << node_idx
                      << " " << field[i*2]
                      << " " << field[i*2+1]
                      << " " << zero
-                     << std::endl;
+                     << '\n';
             }
         }
     }
@@ -256,7 +259,7 @@ void MshSaver::save_elem_scalar_field(const std::string& fieldname, const Vector
     } else {
         for (size_t i=0; i<m_num_elements; i++) {
             int elem_idx = i+1;
-            fout << elem_idx << " " << field[i] << std::endl;
+            fout << elem_idx << " " << field[i] << '\n';
         }
     }
 
@@ -296,13 +299,13 @@ void MshSaver::save_elem_vector_field(const std::string& fieldname, const Vector
                      << " " << field[i*3]
                      << " " << field[i*3+1]
                      << " " << field[i*3+2]
-                     << std::endl;
+                     << '\n';
             } else if (m_dim == 2) {
                 fout << elem_idx
                      << " " << field[i*2]
                      << " " << field[i*2+1]
                      << " " << zero
-                     << std::endl;
+                     << '\n';
             }
         }
     }
@@ -359,7 +362,7 @@ void MshSaver::save_elem_tensor_field(const std::string& fieldname, const Vector
                      << " " << val[4]
                      << " " << val[3]
                      << " " << val[2]
-                     << std::endl;
+                     << '\n';
             } else if (m_dim == 2) {
                 const VectorF& val = field.segment(i*3, 3);
                 fout << elem_idx
@@ -372,7 +375,7 @@ void MshSaver::save_elem_tensor_field(const std::string& fieldname, const Vector
                      << " " << zero
                      << " " << zero
                      << " " << zero
-                     << std::endl;
+                     << '\n';
             }
         }
     }

@@ -2,7 +2,6 @@ set(SOURCES
 	AABBWrapper.h
 	AABBWrapper.cpp
 
-
 	auto_table.hpp
 	auto_table.cpp
 
@@ -23,17 +22,16 @@ set(SOURCES
 	MeshImprovement.h
 	MeshImprovement.cpp
 
-
 	FloatTetwild.h
 	FloatTetwild.cpp
 
 	FloatTetDelaunay.h
 	FloatTetDelaunay.cpp
-		TriangleInsertion.cpp
-		TriangleInsertion.h
+	TriangleInsertion.cpp
+	TriangleInsertion.h
 
-		CutMesh.cpp
-		CutMesh.h
+	CutMesh.cpp
+	CutMesh.h
 
 	intersections.h
 	intersections.cpp
@@ -48,7 +46,6 @@ set(SOURCES
 	MeshIO.cpp
 
 	Logger.hpp
-	Logger.cpp
 
 	Parameters.h
 

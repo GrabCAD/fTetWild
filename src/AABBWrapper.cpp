@@ -1,27 +1,42 @@
-#include <floattetwild/LocalOperations.h>
 #include <floattetwild/AABBWrapper.h>
 #include <geogram/mesh/mesh_reorder.h>
-#include <geogram/basic/geometry_nd.h>
 #include <floattetwild/TriangleInsertion.h>
 
+namespace {
+template <typename GetPoint>
+void build_boundary_mesh(GEO::Mesh& boundary, size_t edge_count, const GetPoint& get_point) {
+    boundary.vertices.clear();
+    boundary.facets.clear();
+    if (edge_count == 0) {
+        boundary.vertices.create_vertices(1);
+        boundary.vertices.point(0) = GEO::vec3(0, 0, 0);
+        boundary.facets.create_triangles(1);
+        for (int j = 0; j < 3; ++j)
+            boundary.facets.set_vertex(0, j, 0);
+        return;
+    }
 
+    boundary.vertices.create_vertices(static_cast<GEO::index_t>(edge_count * 2));
+    boundary.facets.create_triangles(static_cast<GEO::index_t>(edge_count));
+    for (size_t i = 0; i < edge_count; ++i) {
+        const GEO::index_t facet = static_cast<GEO::index_t>(i);
+        const GEO::index_t first = static_cast<GEO::index_t>(i * 2);
+        for (int j = 0; j < 2; ++j) {
+            const auto& position = get_point(i, j);
+            GEO::vec3& point = boundary.vertices.point(first + j);
+            point[0] = position[0];
+            point[1] = position[1];
+            point[2] = position[2];
+        }
+        boundary.facets.set_vertex(facet, 0, first);
+        boundary.facets.set_vertex(facet, 1, first);
+        boundary.facets.set_vertex(facet, 2, first + 1);
+    }
+}
+}
 
 void floatTetWild::AABBWrapper::init_b_mesh_and_tree(const std::vector<Vector3>& input_vertices, const std::vector<Vector3i>& input_faces, Mesh& mesh) {
     b_mesh.clear(false, false);
-    std::vector<std::vector<int>> conn_tris(input_vertices.size());
-    std::vector<std::array<int, 2>> all_edges;
-    all_edges.reserve(input_faces.size() * 3);
-    for (int i = 0; i < input_faces.size(); i++) {
-        for (int j = 0; j < 3; j++) {
-            conn_tris[input_faces[i][j]].push_back(i);
-            if (input_faces[i][j] < input_faces[i][(j + 1) % 3])
-                all_edges.push_back({{input_faces[i][j], input_faces[i][(j + 1) % 3]}});
-            else
-                all_edges.push_back({{input_faces[i][(j + 1) % 3], input_faces[i][j]}});
-        }
-    }
-    vector_unique(all_edges);
-
     std::vector<std::pair<std::array<int, 2>, std::vector<int>>> _;
     std::vector<std::array<int, 2>> b_edges;
     std::vector<bool> _1;
@@ -29,35 +44,9 @@ void floatTetWild::AABBWrapper::init_b_mesh_and_tree(const std::vector<Vector3>&
                         std::vector<bool>(input_faces.size(), true), std::vector<bool>(input_faces.size(), true),
                         _, _1, b_edges);
 
-    if (b_edges.empty()) {
-        b_mesh.vertices.clear();
-        b_mesh.vertices.create_vertices(1);
-        b_mesh.vertices.point(0) = GEO::vec3(0, 0, 0);
-        b_mesh.facets.clear();
-        b_mesh.facets.create_triangles(1);
-        b_mesh.facets.set_vertex(0, 0, 0);
-        b_mesh.facets.set_vertex(0, 1, 0);
-        b_mesh.facets.set_vertex(0, 2, 0);
-    } else {
-        b_mesh.vertices.clear();
-        b_mesh.vertices.create_vertices((int) b_edges.size() * 2);
-        int cnt = 0;
-        for (auto &e:b_edges) {
-            for (int j = 0; j < 2; j++) {
-                GEO::vec3 &p = b_mesh.vertices.point(cnt++);
-                p[0] = input_vertices[e[j]][0];
-                p[1] = input_vertices[e[j]][1];
-                p[2] = input_vertices[e[j]][2];
-            }
-        }
-        b_mesh.facets.clear();
-        b_mesh.facets.create_triangles((int) b_edges.size());
-        for (int i = 0; i < b_edges.size(); i++) {
-            b_mesh.facets.set_vertex(i, 0, i * 2);
-            b_mesh.facets.set_vertex(i, 1, i * 2);
-            b_mesh.facets.set_vertex(i, 2, i * 2 + 1);
-        }
-    }
+    build_boundary_mesh(b_mesh, b_edges.size(), [&](size_t i, int j) -> const Vector3& {
+        return input_vertices[b_edges[i][j]];
+    });
 
     mesh_reorder(b_mesh, GEO::MESH_ORDER_MORTON);
     b_tree = std::make_shared<MeshFacetsAABBWithEps>(b_mesh);
@@ -88,49 +77,12 @@ void floatTetWild::AABBWrapper::init_b_mesh_and_tree(const std::vector<Vector3>&
 void floatTetWild::AABBWrapper::init_tmp_b_mesh_and_tree(const std::vector<Vector3>& input_vertices, const std::vector<Vector3i>& input_faces,
                               const std::vector<std::array<int, 2>>& b_edges1,
                               const Mesh& mesh, const std::vector<std::array<int, 2>>& b_edges2) {
-    if (b_edges1.empty() && b_edges2.empty()) {
-        tmp_b_mesh.vertices.clear();
-        tmp_b_mesh.vertices.create_vertices(1);
-        tmp_b_mesh.vertices.point(0) = GEO::vec3(0, 0, 0);
-        tmp_b_mesh.facets.clear();
-        tmp_b_mesh.facets.create_triangles(1);
-        tmp_b_mesh.facets.set_vertex(0, 0, 0);
-        tmp_b_mesh.facets.set_vertex(0, 1, 0);
-        tmp_b_mesh.facets.set_vertex(0, 2, 0);
-    } else {
-        tmp_b_mesh.vertices.clear();
-        tmp_b_mesh.vertices.create_vertices((int) (b_edges1.size() + b_edges2.size()) * 2);
-        int cnt = 0;
-        for (auto &e:b_edges1) {
-            for (int j = 0; j < 2; j++) {
-                GEO::vec3 &p = tmp_b_mesh.vertices.point(cnt++);
-                p[0] = input_vertices[e[j]][0];
-                p[1] = input_vertices[e[j]][1];
-                p[2] = input_vertices[e[j]][2];
-            }
-        }
-        for (auto &e:b_edges2) {
-            for (int j = 0; j < 2; j++) {
-                GEO::vec3 &p = tmp_b_mesh.vertices.point(cnt++);
-                p[0] = mesh.tet_vertices[e[j]].pos[0];
-                p[1] = mesh.tet_vertices[e[j]].pos[1];
-                p[2] = mesh.tet_vertices[e[j]].pos[2];
-            }
-        }
-
-        tmp_b_mesh.facets.clear();
-        tmp_b_mesh.facets.create_triangles((int) b_edges1.size() + b_edges2.size());
-        for (int i = 0; i < b_edges1.size(); i++) {
-            tmp_b_mesh.facets.set_vertex(i, 0, i * 2);
-            tmp_b_mesh.facets.set_vertex(i, 1, i * 2);
-            tmp_b_mesh.facets.set_vertex(i, 2, i * 2 + 1);
-        }
-        for (int i = b_edges1.size(); i < b_edges1.size() + b_edges2.size(); i++) {
-            tmp_b_mesh.facets.set_vertex(i, 0, i * 2);
-            tmp_b_mesh.facets.set_vertex(i, 1, i * 2);
-            tmp_b_mesh.facets.set_vertex(i, 2, i * 2 + 1);
-        }
-    }
+    build_boundary_mesh(tmp_b_mesh, b_edges1.size() + b_edges2.size(),
+                        [&](size_t i, int j) -> const Vector3& {
+        if (i < b_edges1.size())
+            return input_vertices[b_edges1[i][j]];
+        return mesh.tet_vertices[b_edges2[i - b_edges1.size()][j]].pos;
+    });
     mesh_reorder(tmp_b_mesh, GEO::MESH_ORDER_MORTON);
     tmp_b_tree = std::make_shared<MeshFacetsAABBWithEps>(tmp_b_mesh);
 

@@ -12,13 +12,6 @@
 #include <floattetwild/MeshImprovement.h> //todo: tmp
 
 
-#ifdef FLOAT_TETWILD_USE_TBB
-#include <tbb/task_scheduler_init.h>
-#include <tbb/parallel_for.h>
-#include <tbb/atomic.h>
-
-#endif
-
 #define EC_FAIL_INVERSION -1
 #define EC_FAIL_QUALITY -2
 #define EC_FAIL_ENVELOPE0 -3
@@ -27,9 +20,6 @@
 #define EC_FAIL_ENVELOPE3 -6
 #define EC_SUCCESS 1
 #define EC_SUCCESS_ENVELOPE 2
-
-#define EC_POSTPROCESS true
-
 
 namespace floatTetWild {
 namespace {
@@ -109,43 +99,10 @@ void edge_collapsing_aux(Mesh& mesh, const AABBWrapper& tree, std::vector<std::a
                     }
                 }
             }
-#if EC_POSTPROCESS
             else {
-//                //fortest
-//                int v1_id = v_ids[0];
-//                int v2_id = v_ids[1];
-////                std::vector<int> n12_t_ids;
-////                set_intersection(tet_vertices[v1_id].conn_tets, tet_vertices[v2_id].conn_tets, n12_t_ids);
-//
-//                Scalar old_max_quality = 0;
-//                std::vector<Scalar> new_qs;
-//                new_qs.reserve(tet_vertices[v1_id].conn_tets.size());
-//                for (int t_id:tet_vertices[v1_id].conn_tets) {
-//                    if (tets[t_id].quality > old_max_quality)
-//                        old_max_quality = tets[t_id].quality;
-//                }
-//                if(old_max_quality>5e9){
-//                    cout<<"resilt = "<<result<<endl;
-//                    cout<<"old_max_quality = "<<old_max_quality<<endl;
-//                    cout<<"e = "<<v1_id<<" "<<v2_id<<endl;
-//                }
-//                Eigen::MatrixXd V;
-//                Eigen::MatrixXi T;
-//
-//                //fortest
-
-//                if(weight<SCALAR_ZERO_2){
-//                    cout<<"len = "<<weight<<" but failed "<<result<<" "<<mesh.is_input_all_inserted<<endl;
-//                    //pausee();
-//                }
-//                if(counter < 25){
-//                    cout<<"len = "<<weight<<" but failed "<<result<<" "<<mesh.is_input_all_inserted<<endl;
-//                    //pausee();
-//                }
                 inf_es.push_back(v_ids);
                 inf_e_tss.push_back(ts);
             }
-#endif
 
             counter++;
         }
@@ -153,12 +110,9 @@ void edge_collapsing_aux(Mesh& mesh, const AABBWrapper& tree, std::vector<std::a
         cout << "success(env) = " << suc_counter_env << endl;
         cout << "success = " << suc_counter << "(" << counter << ")" << endl;
 
-#if EC_POSTPROCESS
         if (suc_counter == 0)
-#endif
             break;
 
-#if EC_POSTPROCESS
         ////postprocess
         std::vector<std::array<int, 2>> tmp_inf_es;
         const unsigned int inf_es_size = inf_es.size();
@@ -194,7 +148,6 @@ void edge_collapsing_aux(Mesh& mesh, const AABBWrapper& tree, std::vector<std::a
 
         ts++;
         inf_e_tss = std::vector<int>(inf_es.size(), ts);
-#endif
     } while (suc_counter > 0);
 }
 
@@ -202,69 +155,9 @@ void edge_collapsing_aux(Mesh& mesh, const AABBWrapper& tree, std::vector<std::a
 }
 
 void floatTetWild::edge_collapsing(Mesh& mesh, const AABBWrapper& tree) {
-    auto &tet_vertices = mesh.tet_vertices;
-    auto &tets = mesh.tets;
-
     std::vector<std::array<int, 2>> edges;
-
-// #ifdef FLOAT_TETWILD_USE_TBB_bug //TODO: remove bug and fix
-//     std::vector<std::vector<int>> partition;
-//     int num_partition = tbb::task_scheduler_init::default_num_threads();
-//     partition.clear();
-//     cout << "num_partition = " << num_partition << endl;
-//     mesh.partition(num_partition, partition);
-
-//     for (int p_id = 0; p_id < partition.size(); p_id++) {
-//         for (int t_id: partition[p_id])
-//             tets[t_id].scalar = p_id;
-//     }
-//     for (auto &v:tet_vertices) {
-//         std::unordered_set<int> p_ids;
-//         v.is_freezed = false;
-//         for (int t_id: v.conn_tets) {
-//             p_ids.insert(tets[t_id].scalar);
-//             if (p_ids.size() > 1) {
-//                 v.is_freezed = true;
-//                 break;
-//             }
-//         }
-//     }
-
-//     const bool skip_freezed = true;
-//     tbb::parallel_for(size_t(0), size_t(partition.size()), [&](size_t i) {
-//         std::vector<std::array<int, 2>> edges;
-//         get_all_edges(mesh, partition[i], edges, skip_freezed);
-//         edge_collapsing_aux(mesh, tree, edges);
-//     });
-
-// //    for (auto &t: mesh.tets) {
-// //        for (int j = 0; j < 3; j++) {
-// //            if (mesh.tet_vertices[t[0]].is_freezed || mesh.tet_vertices[t[j + 1]].is_freezed) {
-// //                std::array<int, 2> e = {{t[0], t[j + 1]}};
-// //                if (e[0] > e[1])
-// //                    std::swap(e[0], e[1]);
-// //                edges.push_back(e);
-// //            }
-// //            if (mesh.tet_vertices[t[j + 1]].is_freezed || mesh.tet_vertices[mod3(j + 1) + 1].is_freezed) {
-// //                std::array<int, 2> e = {{t[j + 1], t[mod3(j + 1) + 1]}};
-// //                if (e[0] > e[1])
-// //                    std::swap(e[0], e[1]);
-// //                edges.push_back(e);
-// //            }
-// //        }
-// //    }
-// //    vector_unique(edges);
-//     get_all_edges(mesh, edges);
-//     edge_collapsing_aux(mesh, tree, edges);
-
-//     for (auto &v:tet_vertices)
-//         v.is_freezed = false;
-//     for (auto &t:tets)
-//         t.scalar = 0;
-// #else
     get_all_edges(mesh, edges);
     edge_collapsing_aux(mesh, tree, edges);
-// #endif
 }
 
 int floatTetWild::collapse_an_edge(Mesh& mesh, int v1_id, int v2_id, const AABBWrapper& tree,

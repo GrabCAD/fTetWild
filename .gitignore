@@ -5,6 +5,9 @@ bin*/
 .idea*
 ./*build*
 *build*
+!src/external/trimmed/geogram/src/lib/geogram/voronoi/RVD_mesh_builder.cpp
+!src/external/trimmed/geogram/src/lib/geogram/voronoi/RVD_mesh_builder.h
+!src/external/trimmed/libigl/external/eigen/scripts/buildtests.in
 xcode*
 temp-plot.html
 matlab/*.msh

@@ -37,6 +37,7 @@
 #include <geogram/basic/command_line.h>
 #include <geogram/basic/command_line_args.h>
 #include <geogram/basic/logger.h>
+#include <geogram/basic/process.h>
 #include <geogram/mesh/mesh.h>
 #include <bitset>
 
@@ -257,7 +258,8 @@ int main(int argc, char** argv)
 #endif
     unsigned int max_threads = std::numeric_limits<unsigned int>::max();
 #ifdef FLOAT_TETWILD_USE_TBB
-    command_line.add_option("--max-threads", max_threads, "Maximum number of threads used");
+    command_line.add_option("--max-threads", max_threads, "Limit TBB, Geogram and winding-number query threads")
+      ->check(CLI::Range(1LL, static_cast<long long>(std::numeric_limits<unsigned int>::max())));
 #endif
 
     try {
@@ -275,6 +277,7 @@ int main(int argc, char** argv)
     params.num_threads       = num_threads;
     std::cout << "TBB threads " << num_threads << std::endl;
     tbb::task_scheduler_init scheduler(num_threads, stack_size);
+    GEO::Process::set_max_threads(num_threads);
 #endif
 
     //    if(params.is_quiet){

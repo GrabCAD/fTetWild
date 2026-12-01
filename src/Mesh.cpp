@@ -12,6 +12,7 @@
 #include <geogram/mesh/mesh_partition.h>
 
 
+#include <algorithm>
 #include <numeric>
 
 namespace floatTetWild {
@@ -20,11 +21,11 @@ namespace floatTetWild {
 	{
 		colors.resize(tet_vertices.size());
 		std::fill(colors.begin(), colors.end(), -1);
+		if (colors.empty())
+			return;
 		colors[0] = 0;
 
-		std::vector<bool> available(tet_vertices.size(), true);
-
-		std::vector<int> ring;
+		std::vector<int> used_by(1, -1);
 
 		for(int i = 1; i < tet_vertices.size(); ++i)
 		{
@@ -32,37 +33,22 @@ namespace floatTetWild {
 			if(v.is_removed)
 				continue;
 
-			ring.clear();
 			for(const auto &t : v.conn_tets)
 			{
 				for(int j = 0; j < 4; ++j)
-					ring.push_back(tets[t][j]);
-
-			}
-			vector_unique(ring);
-
-			for(const auto n : ring)
-			{
-				if (colors[n] != -1)
-					available[colors[n]] = false;
+				{
+					const int color = static_cast<int>(colors[tets[t][j]]);
+					if (color >= 0)
+						used_by[color] = i;
+				}
 			}
 
-			int first_available_col;
-			for (first_available_col = 0; first_available_col < available.size(); first_available_col++){
-				if (available[first_available_col])
-					break;
-			}
-
-			assert(available[first_available_col]);
-
-			colors[i] = first_available_col;
-
-			for(const auto n : ring)
-			{
-				if (colors[n] != -1)
-					available[colors[n]] = true;
-			}
-
+			size_t first_available_col = 0;
+			while (first_available_col < used_by.size() && used_by[first_available_col] == i)
+				++first_available_col;
+			if (first_available_col == used_by.size())
+				used_by.push_back(-1);
+			colors[i] = static_cast<Scalar>(first_available_col);
 		}
 	}
 
@@ -104,19 +90,18 @@ namespace floatTetWild {
 	void Mesh::one_ring_edge_set(const std::vector<std::array<int, 2>> &edges, const std::vector<bool>& v_is_removed, const std::vector<bool>& f_is_removed,
 	        const std::vector<std::unordered_set<int>>& conn_fs, const std::vector<Vector3>& input_vertices, std::vector<int> &safe_set)
 	{
-		// std::vector<int> indices(edges.size());
-		// std::vector<Scalar> weights(edges.size());
+		one_ring_edge_set(edges, v_is_removed, f_is_removed, conn_fs, input_vertices, safe_set, nullptr);
+	}
 
-		// for(size_t e_id = 0; e_id < edges.size(); ++e_id)
-		// {
-		// 	indices[e_id] = e_id;
-		// 	weights[e_id] = (input_vertices[edges[e_id][0]] - input_vertices[edges[e_id][1]]).squaredNorm();
-		// }
-
-		// std::sort(indices.begin(), indices.end(), [&](const int i, const int j){ return weights[i] < weights[j]; });
+	void Mesh::one_ring_edge_set(const std::vector<std::array<int, 2>> &edges, const std::vector<bool>& v_is_removed, const std::vector<bool>& f_is_removed,
+	        const std::vector<std::unordered_set<int>>& conn_fs, const std::vector<Vector3>& input_vertices, std::vector<int> &safe_set, std::mt19937* generator)
+	{
 		std::vector<int> indices(edges.size());
 		std::iota(std::begin(indices), std::end(indices), 0);
-		floatTetWild::Random::shuffle(indices);
+		if (generator)
+			std::shuffle(indices.begin(), indices.end(), *generator);
+		else
+			floatTetWild::Random::shuffle(indices);
 
 		std::vector<bool> unsafe_face(f_is_removed.size(), false);
 		safe_set.clear();
@@ -178,80 +163,6 @@ namespace floatTetWild {
 	}
 
 
-	// void Mesh::one_ring_edge_set(const std::vector<std::array<int, 2>> &edges, std::vector<int> &safe_set) const
-	// {
-	// 	// std::vector<int> indices(edges.size());
-	// 	// std::vector<Scalar> weights(edges.size());
-
-	// 	// for(size_t e_id = 0; e_id < edges.size(); ++e_id)
-	// 	// {
-	// 	// 	indices[e_id] = e_id;
-	// 	// 	weights[e_id] = (tet_vertices[edges[e_id][0]].pos - tet_vertices[edges[e_id][1]].pos).squaredNorm();
-	// 	// }
-	// 	// std::sort(indices.begin(), indices.end(), [&](const int i, const int j){ return weights[i] < weights[j]; });
-
-	// 	std::vector<int> indices(edges.size());
-	// 	std::iota(std::begin(indices), std::end(indices), 0);
-	// 	std::random_shuffle(indices.begin(), indices.end());
-
-	// 	std::vector<bool> unsafe_tets(tets.size(), false);
-	// 	safe_set.clear();
-	// 	for(const int e_id : indices)
-	// 	{
-	// 		const auto &e = edges[e_id];
-	// 		if(tet_vertices[e[0]].is_removed || tet_vertices[e[1]].is_removed)
-	// 			continue;
-
-	// 		bool ok = true;
-
-	// 		for(const auto &t : tet_vertices[e[0]].conn_tets)
-	// 		{
-	// 			if(tets[t].is_removed)
-	// 				continue;
-
-	// 			if(unsafe_tets[t])
-	// 			{
-	// 				ok=false;
-	// 				break;
-	// 			}
-	// 		}
-	// 		if(!ok)
-	// 			continue;
-	// 		for(const auto &t : tet_vertices[e[1]].conn_tets)
-	// 		{
-	// 			if(tets[t].is_removed)
-	// 				continue;
-
-	// 			if(unsafe_tets[t])
-	// 			{
-	// 				ok=false;
-	// 				break;
-	// 			}
-	// 		}
-	// 		if(!ok)
-	// 			continue;
-
-	// 		safe_set.push_back(e_id);
-
-	// 		for(const auto &t : tet_vertices[e[0]].conn_tets)
-	// 		{
-	// 			if(tets[t].is_removed)
-	// 				continue;
-
-	// 			assert(!unsafe_tets[t]);
-	// 			unsafe_tets[t]=true;
-	// 		}
-	// 		for(const auto &t : tet_vertices[e[1]].conn_tets)
-	// 		{
-	// 			if(tets[t].is_removed)
-	// 				continue;
-
-	// 			// assert(!unsafe_tets[t]);
-	// 			unsafe_tets[t]=true;
-	// 		}
-	// 	}
-	// }
-
 	void Mesh::partition(const int n_parts, std::vector<std::vector<int>> &tets_id) const
 	{
 		GEO::Mesh M;
@@ -305,36 +216,6 @@ namespace floatTetWild {
 		}
 
 
-		// static const int UNVISITED = -1;
-
-	    //     std::vector<int> new_index(tets.size(), UNVISITED);
-	    //     std::stack<int> S;
-	    //     int new_cur_index = 0;
-	    //     for(int t = 0; t < tets.size(); ++t) {
-	    //         if(new_index[t] == UNVISITED) {
-	    //             // tet_ptr.push_back(new_cur_index);
-	    //             new_index[t] = new_cur_index;
-	    //             new_cur_index++;
-	    //             S.push(t);
-	    //         }
-	    //         while(!S.empty()) {
-	    //             int t1 = S.top();
-	    //             S.pop();
-
-	    //             for(int lf = 0; lf < 4; lf++) {
-	    //                 int t2 = tets[t1].opp_t_ids[lf];
-	    //                 if(t2 != -1 && new_index[t2] == UNVISITED) {
-	    //                     new_index[t2] = new_cur_index;
-	    //                     new_cur_index++;
-	    //                     S.push(int(t2));
-	    //                 }
-	    //             }
-	    //         }
-	    //     }
-	    //     assert(new_cur_index == tets.size());
-	    //     // tet_ptr.push_back(new_cur_index);
-	    //     // Permutation::invert(new_index);
-	    //     // M.cells.permute_elements(new_index);
 	}
 
 }

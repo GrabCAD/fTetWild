@@ -39,20 +39,44 @@ if(NOT TARGET spdlog::spdlog)
 	target_compile_definitions(spdlog INTERFACE SPDLOG_FMT_EXTERNAL)
 endif()
 
-# Libigl
-if(NOT TARGET igl::core)
-	float_tetwild_download_libigl()
-
-	# Import libigl targets
-	list(APPEND CMAKE_MODULE_PATH "${FLOAT_TETWILD_EXTERNAL}/libigl/cmake")
-	include(libigl)
+# Libigl and Geogram
+if(TARGET igl::core OR TARGET geogram::geogram OR TARGET geogram)
+	message(FATAL_ERROR "fTetWild requires its bundled libigl and Geogram targets")
 endif()
 
-# Geogram
-if(NOT TARGET geogram::geogram)
-	float_tetwild_download_geogram()
-	include(geogram)
+foreach(feature IN ITEMS
+		LIBIGL_USE_STATIC_LIBRARY LIBIGL_EXPORT_TARGETS LIBIGL_WITH_CGAL
+		LIBIGL_WITH_COMISO LIBIGL_WITH_CORK LIBIGL_WITH_EMBREE LIBIGL_WITH_MATLAB
+		LIBIGL_WITH_MOSEK LIBIGL_WITH_OPENGL LIBIGL_WITH_OPENGL_GLFW
+		LIBIGL_WITH_OPENGL_GLFW_IMGUI LIBIGL_WITH_PNG LIBIGL_WITH_TETGEN
+		LIBIGL_WITH_TRIANGLE LIBIGL_WITH_XML LIBIGL_WITH_PYTHON)
+	if(${feature})
+		message(FATAL_ERROR "${feature} is unavailable in the bundled libigl")
+	endif()
+endforeach()
+set(compact_libigl "${CMAKE_CURRENT_SOURCE_DIR}/src/external/trimmed/libigl")
+if(NOT EXISTS "${compact_libigl}/cmake/libigl.cmake" OR
+		NOT EXISTS "${compact_libigl}/include/igl/Timer.h")
+	message(FATAL_ERROR "The bundled libigl is missing or incomplete")
 endif()
+if(NOT TARGET Eigen3::Eigen)
+	if(NOT EXISTS "${compact_libigl}/external/eigen/Eigen/Core")
+		message(FATAL_ERROR "The bundled Eigen is missing or incomplete")
+	endif()
+	add_library(floattetwild_compact_eigen INTERFACE)
+	target_include_directories(floattetwild_compact_eigen SYSTEM INTERFACE
+		"${compact_libigl}/external/eigen")
+	add_library(Eigen3::Eigen ALIAS floattetwild_compact_eigen)
+endif()
+if(LIBIGL_WITH_PREDICATES AND NOT TARGET predicates)
+	if(NOT EXISTS "${compact_libigl}/external/predicates/predicates.c")
+		message(FATAL_ERROR "The bundled predicates are missing or incomplete")
+	endif()
+	add_subdirectory("${compact_libigl}/external/predicates" compact-predicates)
+endif()
+list(APPEND CMAKE_MODULE_PATH "${compact_libigl}/cmake")
+include("${compact_libigl}/cmake/libigl.cmake")
+include(geogram)
 
 
 # TBB

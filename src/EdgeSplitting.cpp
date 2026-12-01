@@ -36,31 +36,13 @@ void floatTetWild::edge_splitting(Mesh& mesh, const AABBWrapper& tree) {
     }
     edges.clear();
 
-//    if(budget > 0)
-//        is_cal_quality_end = true;
-
     ////split
-    int budget = -1;//input
-    if (budget > 0) {
-        int v_slots = mesh.v_empty_size();
-        v_slots = budget - v_slots;
-        if (v_slots > 0) {
-            tet_vertices.reserve(tet_vertices.size() + v_slots);
-        }
-        int t_slots = mesh.t_empty_size();
-        t_slots = budget * 6 - t_slots;
-        if (t_slots > 0) {
-            tets.reserve(tet_vertices.size() + t_slots);
-        }
-    } else {
-        // reserve space
-        int v_slots = mesh.v_empty_size();
-        int t_slots = mesh.t_empty_size();
-        if (v_slots < es_queue.size() * 2)
-            tet_vertices.reserve(tet_vertices.size() + es_queue.size() * 2 - v_slots);
-        if (t_slots < es_queue.size() * 6 * 2)
-            tets.reserve(tets.size() + es_queue.size() * 6 * 2 - t_slots + 1);
-    }
+    int v_slots = mesh.v_empty_size();
+    int t_slots = mesh.t_empty_size();
+    if (v_slots < es_queue.size() * 2)
+        tet_vertices.reserve(tet_vertices.size() + es_queue.size() * 2 - v_slots);
+    if (t_slots < es_queue.size() * 6 * 2)
+        tets.reserve(tets.size() + es_queue.size() * 6 * 2 - t_slots + 1);
 
     std::vector<bool> is_splittable(mesh.tets.size(), true);
     bool is_repush = true;
@@ -87,11 +69,6 @@ void floatTetWild::edge_splitting(Mesh& mesh, const AABBWrapper& tree) {
 
         counter++;
 
-        if (budget > 0) {
-            budget--;
-            if (budget == 0)
-                break;
-        }
     }
 
     for(auto& t: tets){

@@ -8,7 +8,6 @@
 
 #include "MeshIO.hpp"
 
-#include <floattetwild/MeshImprovement.h>
 #include <floattetwild/MshSaver.h>
 #include <floattetwild/Logger.hpp>
 
@@ -17,22 +16,121 @@
 #include <igl/remove_unreferenced.h>
 #include <igl/write_triangle_mesh.h>
 
-#include <geogram/mesh/mesh_geometry.h>
 #include <geogram/mesh/mesh_io.h>
 #include <geogram/mesh/mesh_reorder.h>
 #include <geogram/mesh/mesh_repair.h>
-#include <geogram/numerics/predicates.h>
 
+#include <fstream>
+#include <limits>
+#include <map>
 #include <numeric>
 
 namespace floatTetWild {
 namespace {
 
-void extract_volume_mesh(const Mesh&                     mesh,
-                         const std::function<bool(int)>& skip_tet,
-                         const std::function<bool(int)>& skip_vertex,
-                         MatrixXs&                       V,
-                         Eigen::MatrixXi&                T)
+template <typename T>
+bool store_face_attribute(GEO::Mesh& input, const char* name, const std::vector<T>& values)
+{
+    if (values.size() != input.facets.nb())
+        return false;
+    GEO::Attribute<T> attribute(input.facets.attributes(), name);
+    for (int i = 0; i < (int)input.facets.nb(); ++i)
+        attribute[i] = values[i];
+    return true;
+}
+
+template <typename T>
+void restore_face_attribute(GEO::Mesh& input, const char* name, std::vector<T>& values)
+{
+    values.clear();
+    values.resize(input.facets.nb());
+    GEO::Attribute<T> attribute(input.facets.attributes(), name);
+    for (int i = 0; i < (int)input.facets.nb(); ++i)
+        values[i] = attribute[i];
+}
+
+void extract_input_mesh(const GEO::Mesh& input,
+                        std::vector<Vector3>& points,
+                        std::vector<Vector3i>& faces)
+{
+    points.resize(input.vertices.nb());
+    for (size_t i = 0; i < points.size(); i++)
+        points[i] << input.vertices.point(i)[0], input.vertices.point(i)[1],
+          input.vertices.point(i)[2];
+
+    faces.resize(input.facets.nb());
+    for (size_t i = 0; i < faces.size(); i++)
+        faces[i] << input.facets.vertex(i, 0), input.facets.vertex(i, 1), input.facets.vertex(i, 2);
+}
+
+void prepare_input_mesh(GEO::Mesh& input,
+                        std::vector<Vector3>& points,
+                        std::vector<Vector3i>& faces,
+                        std::vector<int>& flags,
+                        std::vector<double>* epsr_flags,
+                        bool triangulate)
+{
+    const bool has_flags = store_face_attribute(input, "bbflags", flags);
+    const bool has_epsr = epsr_flags && store_face_attribute(input, "eflags", *epsr_flags);
+
+    if (triangulate && !input.facets.are_simplices()) {
+        mesh_repair(input,
+                    GEO::MeshRepairMode(GEO::MESH_REPAIR_TRIANGULATE | GEO::MESH_REPAIR_QUIET));
+    }
+
+    GEO::mesh_reorder(input, GEO::MESH_ORDER_MORTON);
+    if (has_flags)
+        restore_face_attribute(input, "bbflags", flags);
+    if (has_epsr)
+        restore_face_attribute(input, "eflags", *epsr_flags);
+    extract_input_mesh(input, points, faces);
+}
+
+bool load_input_file(const std::string& path,
+                     std::vector<Vector3>& points,
+                     std::vector<Vector3i>& faces,
+                     GEO::Mesh& input,
+                     std::vector<int>& flags,
+                     std::vector<double>* epsr_flags)
+{
+    logger().debug("Loading mesh at {}...", path);
+    input.clear(false, false);
+    if (!GEO::mesh_load(path, input))
+        return false;
+    prepare_input_mesh(input, points, faces, flags, epsr_flags, true);
+    return true;
+}
+
+void load_input_data(std::vector<Vector3>& points,
+                     std::vector<Vector3i>& faces,
+                     GEO::Mesh& input,
+                     std::vector<int>& flags,
+                     std::vector<double>* epsr_flags)
+{
+    logger().debug("Loading mesh from data...");
+    input.clear(false, false);
+    input.vertices.create_vertices((int)points.size());
+    for (int i = 0; i < (int)input.vertices.nb(); ++i) {
+        GEO::vec3& p = input.vertices.point(i);
+        p[0] = points[i](0);
+        p[1] = points[i](1);
+        p[2] = points[i](2);
+    }
+    input.facets.create_triangles((int)faces.size());
+    for (int c = 0; c < (int)input.facets.nb(); ++c)
+        for (int lv = 0; lv < 3; ++lv)
+            input.facets.set_vertex(c, lv, faces[c](lv));
+
+    prepare_input_mesh(input, points, faces, flags, epsr_flags, false);
+}
+
+template <typename Element>
+bool is_filtered(const Element& element, bool only_interior)
+{
+    return only_interior ? element.is_outside : element.is_removed;
+}
+
+void extract_volume_mesh(const Mesh& mesh, bool only_interior, MatrixXs& V, Eigen::MatrixXi& T)
 {
     const auto& points = mesh.tet_vertices;
     const auto& tets   = mesh.tets;
@@ -43,7 +141,7 @@ void extract_volume_mesh(const Mesh&                     mesh,
     size_t           index = 0;
     std::vector<int> old_2_new(points.size(), -1);
     for (size_t i = 0; i < points.size(); ++i) {
-        if (skip_vertex(i)) {
+        if (is_filtered(points[i], only_interior)) {
             continue;
         }
         old_2_new[i] = index;
@@ -55,7 +153,7 @@ void extract_volume_mesh(const Mesh&                     mesh,
 
     index = 0;
     for (size_t i = 0; i < tets.size(); ++i) {
-        if (skip_tet(i))
+        if (is_filtered(tets[i], only_interior))
             continue;
         for (int j = 0; j < 4; j++) {
             T(index, j) = old_2_new[tets[i][j]];
@@ -66,14 +164,13 @@ void extract_volume_mesh(const Mesh&                     mesh,
 }
 
 void extract_surface_mesh(const Mesh&                               mesh,
-                          const std::function<bool(int)>&           skip_tet,
-                          const std::function<bool(int)>&           skip_vertex,
+                          bool                                      only_interior,
                           Eigen::Matrix<Scalar, Eigen::Dynamic, 3>& VS,
                           Eigen::Matrix<int, Eigen::Dynamic, 3>&    FS)
 {
     MatrixXs        VT;
     Eigen::MatrixXi TT;
-    extract_volume_mesh(mesh, skip_tet, skip_vertex, VT, TT);
+    extract_volume_mesh(mesh, only_interior, VT, TT);
 
     Eigen::VectorXi I;
     igl::boundary_facets(TT, FS);
@@ -86,10 +183,21 @@ void write_mesh_aux(const std::string&              path,
                     const std::vector<Scalar>&      color,
                     const bool                      binary,
                     const bool                      separate_components,
-                    const std::function<bool(int)>& skip_tet,
-                    const std::function<bool(int)>& skip_vertex)
+                    const bool                      only_interior)
 {
     std::string output_format = path.substr(path.size() - 4, 4);
+
+    std::map<int, int> old_2_new;
+    int cnt_v = 0;
+    for (int i = 0; i < mesh.tet_vertices.size(); i++) {
+        if (!is_filtered(mesh.tet_vertices[i], only_interior))
+            old_2_new[i] = cnt_v++;
+    }
+    int cnt_t = 0;
+    for (const int i : t_ids) {
+        if (!is_filtered(mesh.tets[i], only_interior))
+            cnt_t++;
+    }
 
     if (output_format == "mesh") {
         if (binary)
@@ -101,27 +209,13 @@ void write_mesh_aux(const std::string&              path,
         f << "MeshVersionFormatted 1" << std::endl;
         f << "Dimension 3" << std::endl;
 
-        int                cnt_v = 0;
-        std::map<int, int> old_2_new;
-        for (int i = 0; i < mesh.tet_vertices.size(); i++) {
-            if (!skip_vertex(i)) {
-                old_2_new[i] = cnt_v;
-                cnt_v++;
-            }
-        }
-        int cnt_t = 0;
-        for (const int i : t_ids) {
-            if (!skip_tet(i))
-                cnt_t++;
-        }
-
         f << "Vertices" << std::endl << cnt_v << std::endl;
 
         for (size_t i = 0; i < mesh.tet_vertices.size(); i++) {
-            if (skip_vertex(i))
+            if (is_filtered(mesh.tet_vertices[i], only_interior))
                 continue;
             f << mesh.tet_vertices[i][0] << " " << mesh.tet_vertices[i][1] << " "
-              << mesh.tet_vertices[i][2] << " " << 0 << std::endl;
+              << mesh.tet_vertices[i][2] << " " << 0 << '\n';
         }
 
         f << "Triangles" << std::endl << 0 << std::endl;
@@ -129,12 +223,12 @@ void write_mesh_aux(const std::string&              path,
         const std::array<int, 4> new_indices = {{0, 1, 3, 2}};
 
         for (const int i : t_ids) {
-            if (skip_tet(i))
+            if (is_filtered(mesh.tets[i], only_interior))
                 continue;
             for (int j = 0; j < 4; j++) {
                 f << old_2_new[mesh.tets[i][new_indices[j]]] + 1 << " ";
             }
-            f << 0 << std::endl;
+            f << 0 << '\n';
         }
 
         f << "End";
@@ -146,19 +240,6 @@ void write_mesh_aux(const std::string&              path,
 
         PyMesh::MshSaver mesh_saver(path, binary);
 
-        std::map<int, int> old_2_new;
-        int                cnt_v = 0;
-        for (int i = 0; i < mesh.tet_vertices.size(); i++) {
-            if (!skip_vertex(i)) {
-                old_2_new[i] = cnt_v;
-                cnt_v++;
-            }
-        }
-        int cnt_t = 0;
-        for (const int i : t_ids) {
-            if (!skip_tet(i))
-                cnt_t++;
-        }
         PyMesh::VectorF V_flat(cnt_v * 3);
         PyMesh::VectorI T_flat(cnt_t * 4);
         PyMesh::VectorI C_flat;
@@ -168,7 +249,7 @@ void write_mesh_aux(const std::string&              path,
 
         size_t index = 0;
         for (size_t i = 0; i < mesh.tet_vertices.size(); ++i) {
-            if (skip_vertex(i))
+            if (is_filtered(mesh.tet_vertices[i], only_interior))
                 continue;
             for (int j = 0; j < 3; j++)
                 V_flat[index * 3 + j] = mesh.tet_vertices[i][j];
@@ -177,7 +258,7 @@ void write_mesh_aux(const std::string&              path,
 
         index = 0;
         for (const int i : t_ids) {
-            if (skip_tet(i))
+            if (is_filtered(mesh.tets[i], only_interior))
                 continue;
             T_flat[index * 4 + 0] = old_2_new[mesh.tets[i][0]];
             T_flat[index * 4 + 1] = old_2_new[mesh.tets[i][1]];
@@ -196,7 +277,7 @@ void write_mesh_aux(const std::string&              path,
             PyMesh::VectorF color_flat(cnt_t);
             index = 0;
             for (const int i : t_ids) {
-                if (skip_tet(i))
+                if (is_filtered(mesh.tets[i], only_interior))
                     continue;
                 color_flat[index++] = color[i];
             }
@@ -206,7 +287,7 @@ void write_mesh_aux(const std::string&              path,
             PyMesh::VectorF color_flat(cnt_v);
             index = 0;
             for (int i = 0; i < mesh.tet_vertices.size(); i++) {
-                if (skip_vertex(i))
+                if (is_filtered(mesh.tet_vertices[i], only_interior))
                     continue;
                 color_flat[index++] = color[i];
             }
@@ -222,58 +303,7 @@ bool MeshIO::load_mesh(const std::string&     path,
                        GEO::Mesh&             input,
                        std::vector<int>&      flags)
 {
-    logger().debug("Loading mesh at {}...", path);
-    igl::Timer timer;
-    timer.start();
-
-    input.clear(false, false);
-
-    const bool ok = GEO::mesh_load(path, input);
-
-    if (!ok)
-        return false;
-
-    bool is_valid = (flags.size() == input.facets.nb());
-    if (is_valid) {
-        assert(flags.size() == input.facets.nb());
-        GEO::Attribute<int> bflags(input.facets.attributes(), "bbflags");
-        for (int index = 0; index < (int)input.facets.nb(); ++index) {
-            bflags[index] = flags[index];
-        }
-    }
-
-    if (!input.facets.are_simplices()) {
-        mesh_repair(input,
-                    GEO::MeshRepairMode(GEO::MESH_REPAIR_TRIANGULATE | GEO::MESH_REPAIR_QUIET));
-    }
-
-    // #ifdef FLOAT_TETWILD_USE_FLOAT
-    // 		input.vertices.set_single_precision();
-    // #else
-    // 		input.vertices.set_double_precision();
-    // #endif
-
-    GEO::mesh_reorder(input, GEO::MESH_ORDER_MORTON);
-
-    if (is_valid) {
-        flags.clear();
-        flags.resize(input.facets.nb());
-        GEO::Attribute<int> bflags(input.facets.attributes(), "bbflags");
-        for (int index = 0; index < (int)input.facets.nb(); ++index) {
-            flags[index] = bflags[index];
-        }
-    }
-
-    points.resize(input.vertices.nb());
-    for (size_t i = 0; i < points.size(); i++)
-        points[i] << (input.vertices.point(i))[0], (input.vertices.point(i))[1],
-          (input.vertices.point(i))[2];
-
-    faces.resize(input.facets.nb());
-    for (size_t i = 0; i < faces.size(); i++)
-        faces[i] << input.facets.vertex(i, 0), input.facets.vertex(i, 1), input.facets.vertex(i, 2);
-
-    return ok;
+    return load_input_file(path, points, faces, input, flags, nullptr);
 }
 
 bool MeshIO::load_mesh(const std::string&     path,
@@ -282,134 +312,16 @@ bool MeshIO::load_mesh(const std::string&     path,
                            GEO::Mesh&             input,
                            std::vector<int>&      flags,
                            std::vector<double>& epsr_flags)
-    {
-        logger().debug("Loading mesh at {}...", path);
-        igl::Timer timer;
-        timer.start();
-
-        input.clear(false, false);
-
-        const bool ok = GEO::mesh_load(path, input);
-
-        if (!ok)
-            return false;
-
-        bool is_valid = (flags.size() == input.facets.nb());
-        if (is_valid) {
-            assert(flags.size() == input.facets.nb());
-            GEO::Attribute<int> bflags(input.facets.attributes(), "bbflags");
-            for (int index = 0; index < (int)input.facets.nb(); ++index) {
-                bflags[index] = flags[index];
-            }
-        }
-        bool is_valid_epsr = (epsr_flags.size() == input.facets.nb());
-        if (is_valid_epsr) {
-            GEO::Attribute<double> eflags(input.facets.attributes(), "eflags");
-            for (int index = 0; index < (int)input.facets.nb(); ++index) {
-                eflags[index] = epsr_flags[index];
-            }
-        }
-
-        if (!input.facets.are_simplices()) {
-            mesh_repair(input,
-                        GEO::MeshRepairMode(GEO::MESH_REPAIR_TRIANGULATE | GEO::MESH_REPAIR_QUIET));
-        }
-
-        // #ifdef FLOAT_TETWILD_USE_FLOAT
-        // 		input.vertices.set_single_precision();
-        // #else
-        // 		input.vertices.set_double_precision();
-        // #endif
-
-        GEO::mesh_reorder(input, GEO::MESH_ORDER_MORTON);
-
-        if (is_valid) {
-            flags.clear();
-            flags.resize(input.facets.nb());
-            GEO::Attribute<int> bflags(input.facets.attributes(), "bbflags");
-            for (int index = 0; index < (int)input.facets.nb(); ++index) {
-                flags[index] = bflags[index];
-            }
-        }
-        if(is_valid_epsr){
-            epsr_flags.clear();
-            epsr_flags.resize(input.facets.nb());
-            GEO::Attribute<double> eflags(input.facets.attributes(), "eflags");
-            for (int index = 0; index < (int)input.facets.nb(); ++index) {
-                epsr_flags[index] = eflags[index];
-            }
-        }
-
-        points.resize(input.vertices.nb());
-        for (size_t i = 0; i < points.size(); i++)
-            points[i] << (input.vertices.point(i))[0], (input.vertices.point(i))[1],
-                    (input.vertices.point(i))[2];
-
-        faces.resize(input.facets.nb());
-        for (size_t i = 0; i < faces.size(); i++)
-            faces[i] << input.facets.vertex(i, 0), input.facets.vertex(i, 1), input.facets.vertex(i, 2);
-
-        return ok;
-    }
+{
+    return load_input_file(path, points, faces, input, flags, &epsr_flags);
+}
 
 void MeshIO::load_mesh(std::vector<Vector3>&  points,
                        std::vector<Vector3i>& faces,
                        GEO::Mesh&             input,
                        std::vector<int>&      flags)
 {
-    logger().debug("Loading mesh from data...");
-    igl::Timer timer;
-    timer.start();
-    input.clear(false, false);
-
-    input.clear();
-    input.vertices.create_vertices((int)points.size());
-    for (int i = 0; i < (int)input.vertices.nb(); ++i)
-    {
-        GEO::vec3 &p = input.vertices.point(i);
-        p[0] = points[i](0);
-        p[1] = points[i](1);
-        p[2] = points[i](2);
-    }
-    // Setup faces
-    input.facets.create_triangles((int)faces.size());
-
-    for (int c = 0; c < (int)input.facets.nb(); ++c)
-    {
-        for (int lv = 0; lv < 3; ++lv)
-        {
-            input.facets.set_vertex(c, lv, faces[c](lv));
-        }
-    }
-
-    bool is_valid = (flags.size() == input.facets.nb());
-    if (is_valid) {
-        assert(flags.size() == input.facets.nb());
-        GEO::Attribute<int> bflags(input.facets.attributes(), "bbflags");
-        for (int index = 0; index < (int)input.facets.nb(); ++index) {
-            bflags[index] = flags[index];
-        }
-    }
-
-    GEO::mesh_reorder(input, GEO::MESH_ORDER_MORTON);
-
-    if (is_valid) {
-        flags.clear();
-        flags.resize(input.facets.nb());
-        GEO::Attribute<int> bflags(input.facets.attributes(), "bbflags");
-        for (int index = 0; index < (int)input.facets.nb(); ++index) {
-            flags[index] = bflags[index];
-        }
-    }
-
-    points.resize(input.vertices.nb());
-    for (size_t i = 0; i < points.size(); i++)
-        points[i] << (input.vertices.point(i))[0], (input.vertices.point(i))[1],
-          (input.vertices.point(i))[2];
-
-    faces.resize(input.facets.nb());
-    for (size_t i = 0; i < faces.size(); i++)
-        faces[i] << input.facets.vertex(i, 0), input.facets.vertex(i, 1), input.facets.vertex(i, 2);
+    load_input_data(points, faces, input, flags, nullptr);
 }
 
 void MeshIO::load_mesh(std::vector<Vector3>&  points,
@@ -417,71 +329,7 @@ void MeshIO::load_mesh(std::vector<Vector3>&  points,
                        GEO::Mesh&             input,
                        std::vector<int>&      flags,
                        std::vector<double>& epsr_flags) {
-    logger().debug("Loading mesh from data...");
-    igl::Timer timer;
-    timer.start();
-    input.clear(false, false);
-
-    input.clear();
-    input.vertices.create_vertices((int) points.size());
-    for (int i = 0; i < (int) input.vertices.nb(); ++i) {
-        GEO::vec3 &p = input.vertices.point(i);
-        p[0] = points[i](0);
-        p[1] = points[i](1);
-        p[2] = points[i](2);
-    }
-    // Setup faces
-    input.facets.create_triangles((int) faces.size());
-
-    for (int c = 0; c < (int) input.facets.nb(); ++c) {
-        for (int lv = 0; lv < 3; ++lv) {
-            input.facets.set_vertex(c, lv, faces[c](lv));
-        }
-    }
-
-    bool is_valid = (flags.size() == input.facets.nb());
-    if (is_valid) {
-        assert(flags.size() == input.facets.nb());
-        GEO::Attribute<int> bflags(input.facets.attributes(), "bbflags");
-        for (int index = 0; index < (int) input.facets.nb(); ++index) {
-            bflags[index] = flags[index];
-        }
-    }
-    bool is_valid_epsr = (epsr_flags.size() == input.facets.nb());
-    if (is_valid_epsr) {
-        GEO::Attribute<double> eflags(input.facets.attributes(), "eflags");
-        for (int index = 0; index < (int) input.facets.nb(); ++index) {
-            eflags[index] = epsr_flags[index];
-        }
-    }
-
-    GEO::mesh_reorder(input, GEO::MESH_ORDER_MORTON);
-
-    if (is_valid) {
-        flags.clear();
-        flags.resize(input.facets.nb());
-        GEO::Attribute<int> bflags(input.facets.attributes(), "bbflags");
-        for (int index = 0; index < (int) input.facets.nb(); ++index) {
-            flags[index] = bflags[index];
-        }
-    }
-    if(is_valid_epsr){
-        epsr_flags.clear();
-        epsr_flags.resize(input.facets.nb());
-        GEO::Attribute<double> eflags(input.facets.attributes(), "eflags");
-        for (int index = 0; index < (int)input.facets.nb(); ++index) {
-            epsr_flags[index] = eflags[index];
-        }
-    }
-
-    points.resize(input.vertices.nb());
-    for (size_t i = 0; i < points.size(); i++)
-        points[i] << (input.vertices.point(i))[0], (input.vertices.point(i))[1],
-                (input.vertices.point(i))[2];
-
-    faces.resize(input.facets.nb());
-    for (size_t i = 0; i < faces.size(); i++)
-        faces[i] << input.facets.vertex(i, 0), input.facets.vertex(i, 1), input.facets.vertex(i, 2);
+    load_input_data(points, faces, input, flags, &epsr_flags);
 }
 
 void MeshIO::write_mesh(const std::string&      path,
@@ -495,17 +343,7 @@ void MeshIO::write_mesh(const std::string&      path,
     igl::Timer timer;
     timer.start();
 
-    if (only_interior) {
-        const auto skip_tet    = [&mesh](const int i) { return mesh.tets[i].is_outside; };
-        const auto skip_vertex = [&mesh](const int i) { return mesh.tet_vertices[i].is_outside; };
-        write_mesh_aux(path, mesh, t_ids, std::vector<Scalar>(), binary, separate_components, skip_tet, skip_vertex);
-    }
-    else {
-        timer.start();
-        const auto skip_tet    = [&mesh](const int i) { return mesh.tets[i].is_removed; };
-        const auto skip_vertex = [&mesh](const int i) { return mesh.tet_vertices[i].is_removed; };
-        write_mesh_aux(path, mesh, t_ids, std::vector<Scalar>(), binary, separate_components, skip_tet, skip_vertex);
-    }
+    write_mesh_aux(path, mesh, t_ids, std::vector<Scalar>(), binary, separate_components, only_interior);
 
     timer.stop();
     logger().info(" took {}s", timer.getElapsedTime());
@@ -525,16 +363,7 @@ void MeshIO::write_mesh(const std::string&         path,
     std::vector<int> t_ids(mesh.tets.size());
     std::iota(std::begin(t_ids), std::end(t_ids), 0);  // Fill with 0, 1, ..., n.
 
-    if (only_interior) {
-        const auto skip_tet    = [&mesh](const int i) { return mesh.tets[i].is_outside; };
-        const auto skip_vertex = [&mesh](const int i) { return mesh.tet_vertices[i].is_outside; };
-        write_mesh_aux(path, mesh, t_ids, color, binary, separate_components, skip_tet, skip_vertex);
-    }
-    else {
-        const auto skip_tet    = [&mesh](const int i) { return mesh.tets[i].is_removed; };
-        const auto skip_vertex = [&mesh](const int i) { return mesh.tet_vertices[i].is_removed; };
-        write_mesh_aux(path, mesh, t_ids, color, binary, separate_components, skip_tet, skip_vertex);
-    }
+    write_mesh_aux(path, mesh, t_ids, color, binary, separate_components, only_interior);
 
     timer.stop();
     logger().info(" took {}s", timer.getElapsedTime());
@@ -548,16 +377,7 @@ void MeshIO::write_surface_mesh(const std::string& path, const Mesh& mesh, const
 
     Eigen::Matrix<Scalar, Eigen::Dynamic, 3> V_sf;
     Eigen::Matrix<int, Eigen::Dynamic, 3>    F_sf;
-    if (only_interior) {
-        const auto skip_tet    = [&mesh](const int i) { return mesh.tets[i].is_outside; };
-        const auto skip_vertex = [&mesh](const int i) { return mesh.tet_vertices[i].is_outside; };
-        extract_surface_mesh(mesh, skip_tet, skip_vertex, V_sf, F_sf);
-    }
-    else {
-        const auto skip_tet    = [&mesh](const int i) { return mesh.tets[i].is_removed; };
-        const auto skip_vertex = [&mesh](const int i) { return mesh.tet_vertices[i].is_removed; };
-        extract_surface_mesh(mesh, skip_tet, skip_vertex, V_sf, F_sf);
-    }
+    extract_surface_mesh(mesh, only_interior, V_sf, F_sf);
 
     igl::write_triangle_mesh(path, V_sf, F_sf);
 
@@ -570,15 +390,6 @@ void MeshIO::extract_volume_mesh(const Mesh&      mesh,
                                  Eigen::MatrixXi& T,
                                  bool             only_interior)
 {
-    if (only_interior) {
-        const auto skip_tet    = [&mesh](const int i) { return mesh.tets[i].is_outside; };
-        const auto skip_vertex = [&mesh](const int i) { return mesh.tet_vertices[i].is_outside; };
-        floatTetWild::extract_volume_mesh(mesh, skip_tet, skip_vertex, V, T);
-    }
-    else {
-        const auto skip_tet    = [&mesh](const int i) { return mesh.tets[i].is_removed; };
-        const auto skip_vertex = [&mesh](const int i) { return mesh.tet_vertices[i].is_removed; };
-        floatTetWild::extract_volume_mesh(mesh, skip_tet, skip_vertex, V, T);
-    }
+    floatTetWild::extract_volume_mesh(mesh, only_interior, V, T);
 }
 }  // namespace floatTetWild

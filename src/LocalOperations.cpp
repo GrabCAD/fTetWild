@@ -9,13 +9,8 @@
 #include <floattetwild/LocalOperations.h>
 #include <floattetwild/Predicates.hpp>
 
-#include <igl/Timer.h>
-
 #ifdef FLOAT_TETWILD_USE_TBB
-#include <tbb/task_scheduler_init.h>
 #include <tbb/parallel_for.h>
-#include <tbb/atomic.h>
-#include <tbb/concurrent_vector.h>
 #include <tbb/parallel_sort.h>
 #endif
 
@@ -26,72 +21,6 @@ namespace floatTetWild {
 }
 
 using floatTetWild::Scalar;
-
-// void floatTetWild::init_b_tree(const std::vector<Vector3>& input_vertices, const std::vector<Vector3i>& input_faces,
-//         GEO::Mesh& b_mesh) {
-// //    std::vector<std::array<int, 2>> edges;
-// //    for(int i=0;i<sf_mesh.facets.nb();i++){
-// //        for(int j=0;j<3;j++) {
-// //            if(sf_mesh.facets.adjacent(i, j)==GEO::NO_FACET){
-// //                edges.push_back({{}})
-// //            }
-// //        }
-// //    }
-
-//     std::vector<std::vector<int>> conn_tris(input_vertices.size());
-//     std::vector<std::array<int, 2>> all_edges;
-//     all_edges.reserve(input_faces.size() * 3);
-//     for (int i = 0; i < input_faces.size(); i++) {
-//         for (int j = 0; j < 3; j++) {
-//             conn_tris[input_faces[i][j]].push_back(i);
-//             if (input_faces[i][j] < input_faces[i][(j + 1) % 3])
-//                 all_edges.push_back({{input_faces[i][j], input_faces[i][(j + 1) % 3]}});
-//             else
-//                 all_edges.push_back({{input_faces[i][(j + 1) % 3], input_faces[i][j]}});
-//         }
-//     }
-//     vector_unique(all_edges);
-
-//     std::vector<std::array<int, 2>> b_edges;
-//     for (auto &e:all_edges) {
-//         std::vector<int> tmp;
-//         std::set_intersection(conn_tris[e[0]].begin(), conn_tris[e[0]].end(),
-//                               conn_tris[e[1]].begin(), conn_tris[e[1]].end(), std::back_inserter(tmp));
-//         if (tmp.size() == 1) {
-//             b_edges.push_back(e);
-//         }
-//     }
-
-//     if (b_edges.empty()) {
-//         b_mesh.vertices.clear();
-//         b_mesh.vertices.create_vertices(1);
-//         b_mesh.vertices.point(0) = GEO::vec3(0, 0, 0);
-//         b_mesh.facets.clear();
-//         b_mesh.facets.create_triangles(1);
-//         b_mesh.facets.set_vertex(0, 0, 0);
-//         b_mesh.facets.set_vertex(0, 1, 0);
-//         b_mesh.facets.set_vertex(0, 2, 0);
-//     } else {
-//         b_mesh.vertices.clear();
-//         b_mesh.vertices.create_vertices((int) b_edges.size() * 2);
-//         int cnt = 0;
-//         for (auto &e:b_edges) {
-//             for (int j = 0; j < 2; j++) {
-//                 GEO::vec3 &p = b_mesh.vertices.point(cnt++);
-//                 p[0] = input_vertices[e[j]][0];
-//                 p[1] = input_vertices[e[j]][1];
-//                 p[2] = input_vertices[e[j]][2];
-//             }
-//         }
-//         b_mesh.facets.clear();
-//         b_mesh.facets.create_triangles((int) b_edges.size());
-//         for (int i = 0; i < b_edges.size(); i++) {
-//             b_mesh.facets.set_vertex(i, 0, i * 2);
-//             b_mesh.facets.set_vertex(i, 1, i * 2);
-//             b_mesh.facets.set_vertex(i, 2, i * 2 + 1);
-//         }
-//     }
-// }
 
 int floatTetWild::get_opp_t_id(const Mesh& mesh, int t_id, int j) {
     std::vector<int> pair;
@@ -105,27 +34,11 @@ int floatTetWild::get_opp_t_id(const Mesh& mesh, int t_id, int j) {
 
 void floatTetWild::set_opp_t_id(Mesh& mesh, int t_id, int j){
     auto& t = mesh.tets[t_id];
-//    static double time = 0;
     const int jp1 = mod4(j+1);
     const int jp2 = mod4(j+2);
     const int jp3 = mod4(j+3);
-    assert((j + 1) % 4 == jp1);
-    assert((j + 2) % 4 == jp2);
-    assert((j + 3) % 4 == jp3);
-//    igl::Timer timer;
-//    timer.start();
-//    std::unordered_set<int> tmp;
-//    set_intersection(mesh.tet_vertices[t[(j + 1) % 4]].conn_tets,
-//                     mesh.tet_vertices[t[(j + 2) % 4]].conn_tets, tmp);
-    static std::vector<int> pair;
-    pair.clear();
-//    set_intersection(mesh.tet_vertices[t[(j + 3) % 4]].conn_tets, tmp, pair);
-    set_intersection(mesh.tet_vertices[t[jp1]].conn_tets, mesh.tet_vertices[t[jp2]].conn_tets, mesh.tet_vertices[t[jp3]].conn_tets, pair);
-//    timer.stop();
-//    time+=timer.getElapsedTimeInSec();
-//    std::cout<<"set_opp_t_id "<<time<<std::endl;
-    if (pair.size() == 2) {
-        int opp_t_id = pair[0] == t_id ? pair[1] : pair[0];
+    const int opp_t_id = get_opp_t_id(mesh, t_id, j);
+    if (opp_t_id != OPP_T_ID_BOUNDARY) {
         t.opp_t_ids[j] = opp_t_id;
         auto &opp_t = mesh.tets[opp_t_id];
         for (int k = 0; k < 4; k++) {
@@ -138,13 +51,19 @@ void floatTetWild::set_opp_t_id(Mesh& mesh, int t_id, int j){
 }
 
 void floatTetWild::get_all_edges(const Mesh& mesh, std::vector<std::array<int, 2>>& edges){
-    edges.reserve(mesh.tets.size()*6);
+    std::vector<size_t> offsets(mesh.tets.size());
+    size_t edge_count = edges.size();
+    for (size_t i = 0; i < mesh.tets.size(); ++i) {
+        offsets[i] = edge_count;
+        if (!mesh.tets[i].is_removed)
+            edge_count += 6;
+    }
+    edges.resize(edge_count);
 
 #ifdef FLOAT_TETWILD_USE_TBB
-    tbb::concurrent_vector<std::array<int, 2>> edges_tbb;
     tbb::parallel_for( size_t(0), mesh.tets.size(), [&](size_t i)
 #else
-    for (unsigned int i = 0; i < mesh.tets.size(); i++)
+    for (size_t i = 0; i < mesh.tets.size(); i++)
 #endif
         {
         if (mesh.tets[i].is_removed){
@@ -158,26 +77,15 @@ void floatTetWild::get_all_edges(const Mesh& mesh, std::vector<std::array<int, 2
             std::array<int, 2> e = {{mesh.tets[i][0], mesh.tets[i][j + 1]}};
             if (e[0] > e[1])
                 std::swap(e[0], e[1]);
-#ifdef FLOAT_TETWILD_USE_TBB
-            edges_tbb.push_back(e);
-#else
-            edges.push_back(e);
-#endif
+            edges[offsets[i] + 2 * j] = e;
             e = {{mesh.tets[i][j + 1], mesh.tets[i][mod3(j + 1) + 1]}};
             if (e[0] > e[1])
                 std::swap(e[0], e[1]);
-#ifdef FLOAT_TETWILD_USE_TBB
-            edges_tbb.push_back(e);
-#else
-            edges.push_back(e);
-#endif
+            edges[offsets[i] + 2 * j + 1] = e;
         }
     }
 #ifdef FLOAT_TETWILD_USE_TBB
     );
-    edges.reserve(edges_tbb.size());
-    edges.insert(edges.end(), edges_tbb.begin(), edges_tbb.end());
-    assert(edges_tbb.size() == edges.size());
     tbb::parallel_sort(edges.begin(), edges.end());
 
     edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
@@ -187,28 +95,16 @@ void floatTetWild::get_all_edges(const Mesh& mesh, std::vector<std::array<int, 2
 }
 
 void floatTetWild::get_all_edges(const Mesh& mesh, const std::vector<int>& t_ids, std::vector<std::array<int, 2>>& edges, bool skip_freezed) {
-    for (unsigned int i = 0; i < t_ids.size(); i++) {
-        auto &t = mesh.tets[t_ids[i]];
+    for (int t_id : t_ids) {
+        const auto& t = mesh.tets[t_id];
         for (int j = 0; j < 3; j++) {
-            if (skip_freezed) {
-                if (!mesh.tet_vertices[t[0]].is_freezed && !mesh.tet_vertices[t[j + 1]].is_freezed) {
-                    std::array<int, 2> e = {{t[0], t[j + 1]}};
-                    if (e[0] > e[1])
-                        std::swap(e[0], e[1]);
-                    edges.push_back(e);
-                }
-                if (!mesh.tet_vertices[t[j + 1]].is_freezed && !mesh.tet_vertices[mod3(j + 1) + 1].is_freezed) {
-                    std::array<int, 2> e = {{t[j + 1], t[mod3(j + 1) + 1]}};
-                    if (e[0] > e[1])
-                        std::swap(e[0], e[1]);
-                    edges.push_back(e);
-                }
-            } else {
-                std::array<int, 2> e = {{t[0], t[j + 1]}};
-                if (e[0] > e[1])
-                    std::swap(e[0], e[1]);
-                edges.push_back(e);
-                e = {{t[j + 1], t[mod3(j + 1) + 1]}};
+            std::array<std::array<int, 2>, 2> candidates = {{
+                {{t[0], t[j + 1]}}, {{t[j + 1], t[mod3(j + 1) + 1]}}
+            }};
+            for (auto e : candidates) {
+                if (skip_freezed &&
+                    (mesh.tet_vertices[e[0]].is_freezed || mesh.tet_vertices[e[1]].is_freezed))
+                    continue;
                 if (e[0] > e[1])
                     std::swap(e[0], e[1]);
                 edges.push_back(e);
@@ -752,116 +648,21 @@ bool floatTetWild::is_out_envelope(Mesh& mesh, int v_id, const Vector3& new_pos,
 //    return false;
 }
 
-void floatTetWild::sample_triangle(const std::array<Vector3, 3>& vs, std::vector<GEO::vec3>& ps, Scalar sampling_dist) {
-    Scalar sqrt3_2 = std::sqrt(3) / 2;
-
+namespace {
+template <typename Sample>
+bool for_each_triangle_sample(const std::array<floatTetWild::Vector3, 3>& vs,
+                              floatTetWild::Scalar sampling_dist, const Sample& sample) {
+    using namespace floatTetWild;
+    const Scalar sqrt3_2 = std::sqrt(3) / 2;
     std::array<Scalar, 3> ls;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 3; i++)
         ls[i] = (vs[i] - vs[mod3(i + 1)]).squaredNorm();
-    }
-    auto min_max = std::minmax_element(ls.begin(), ls.end());
-    int min_i = min_max.first - ls.begin();
-    int max_i = min_max.second - ls.begin();
+    const int max_i = std::minmax_element(ls.begin(), ls.end()).second - ls.begin();
     Scalar N = sqrt(ls[max_i]) / sampling_dist;
     if (N <= 1) {
         for (int i = 0; i < 3; i++)
-            ps.push_back(GEO::vec3(vs[i][0], vs[i][1], vs[i][2]));
-        return;
-    }
-    if (N == int(N))
-        N -= 1;
-
-    GEO::vec3 v0(vs[max_i][0], vs[max_i][1], vs[max_i][2]);
-    GEO::vec3 v1(vs[mod3(max_i + 1)][0], vs[mod3(max_i + 1)][1], vs[mod3(max_i + 1)][2]);
-    GEO::vec3 v2(vs[mod3(max_i + 2)][0], vs[mod3(max_i + 2)][1], vs[mod3(max_i + 2)][2]);
-
-    GEO::vec3 n_v0v1 = GEO::normalize(v1 - v0);
-    for (int n = 0; n <= N; n++) {
-        ps.push_back(v0 + n_v0v1 * sampling_dist * n);
-    }
-    ps.push_back(v1);
-
-    Scalar h = GEO::distance(GEO::dot((v2 - v0), (v1 - v0)) * (v1 - v0) / ls[max_i] + v0, v2);
-    int M = h / (sqrt3_2 * sampling_dist);
-    if (M < 1) {
-        ps.push_back(v2);
-        return;
-    }
-
-    GEO::vec3 n_v0v2 = GEO::normalize(v2 - v0);
-    GEO::vec3 n_v1v2 = GEO::normalize(v2 - v1);
-    Scalar tan_v0, tan_v1, sin_v0, sin_v1;
-    sin_v0 = GEO::length(GEO::cross((v2 - v0), (v1 - v0))) / (GEO::distance(v0, v2) * GEO::distance(v0, v1));
-    tan_v0 = GEO::length(GEO::cross((v2 - v0), (v1 - v0))) / GEO::dot((v2 - v0), (v1 - v0));
-    tan_v1 = GEO::length(GEO::cross((v2 - v1), (v0 - v1))) / GEO::dot((v2 - v1), (v0 - v1));
-    sin_v1 = GEO::length(GEO::cross((v2 - v1), (v0 - v1))) / (GEO::distance(v1, v2) * GEO::distance(v0, v1));
-
-    for (int m = 1; m <= M; m++) {
-        int n = sqrt3_2 / tan_v0 * m + 0.5;
-        int n1 = sqrt3_2 / tan_v0 * m;
-        if (m % 2 == 0 && n == n1) {
-            n += 1;
-        }
-        GEO::vec3 v0_m = v0 + m * sqrt3_2 * sampling_dist / sin_v0 * n_v0v2;
-        GEO::vec3 v1_m = v1 + m * sqrt3_2 * sampling_dist / sin_v1 * n_v1v2;
-        if (GEO::distance(v0_m, v1_m) <= sampling_dist)
-            break;
-
-        Scalar delta_d = ((n + (m % 2) / 2.0) - m * sqrt3_2 / tan_v0) * sampling_dist;
-        GEO::vec3 v = v0_m + delta_d * n_v0v1;
-        int N1 = GEO::distance(v, v1_m) / sampling_dist;
-//        ps.push_back(v0_m);
-        for (int i = 0; i <= N1; i++) {
-            ps.push_back(v + i * n_v0v1 * sampling_dist);
-        }
-//        ps.push_back(v1_m);
-    }
-    ps.push_back(v2);
-
-    //sample edges
-    N = sqrt(ls[mod3(max_i + 1)]) / sampling_dist;
-    if (N > 1) {
-        if (N == int(N))
-            N -= 1;
-        GEO::vec3 n_v1v2 = GEO::normalize(v2 - v1);
-        for (int n = 1; n <= N; n++) {
-            ps.push_back(v1 + n_v1v2 * sampling_dist * n);
-        }
-    }
-
-    N = sqrt(ls[mod3(max_i + 2)]) / sampling_dist;
-    if (N > 1) {
-        if (N == int(N))
-            N -= 1;
-        GEO::vec3 n_v2v0 = GEO::normalize(v0 - v2);
-        for (int n = 1; n <= N; n++) {
-            ps.push_back(v2 + n_v2v0 * sampling_dist * n);
-        }
-    }
-}
-
-bool floatTetWild::sample_triangle_and_check_is_out(const std::array<Vector3, 3>& vs, Scalar sampling_dist,
-        Scalar eps_2, const AABBWrapper& tree, GEO::index_t& prev_facet){
-    GEO::vec3 nearest_point;
-    double sq_dist = std::numeric_limits<double>::max();
-
-    Scalar sqrt3_2 = std::sqrt(3) / 2;
-
-    std::array<Scalar, 3> ls;
-    for (int i = 0; i < 3; i++) {
-        ls[i] = (vs[i] - vs[mod3(i + 1)]).squaredNorm();
-    }
-    auto min_max = std::minmax_element(ls.begin(), ls.end());
-    int min_i = min_max.first - ls.begin();
-    int max_i = min_max.second - ls.begin();
-    Scalar N = sqrt(ls[max_i]) / sampling_dist;
-    if (N <= 1) {
-        for (int i = 0; i < 3; i++) {
-//            ps.push_back(GEO::vec3(vs[i][0], vs[i][1], vs[i][2]));
-            if (tree.is_out_sf_envelope(vs[i], eps_2, prev_facet, sq_dist, nearest_point))
+            if (sample(GEO::vec3(vs[i][0], vs[i][1], vs[i][2])))
                 return true;
-        }
-//        return;
         return false;
     }
     if (N == int(N))
@@ -870,39 +671,29 @@ bool floatTetWild::sample_triangle_and_check_is_out(const std::array<Vector3, 3>
     GEO::vec3 v0(vs[max_i][0], vs[max_i][1], vs[max_i][2]);
     GEO::vec3 v1(vs[mod3(max_i + 1)][0], vs[mod3(max_i + 1)][1], vs[mod3(max_i + 1)][2]);
     GEO::vec3 v2(vs[mod3(max_i + 2)][0], vs[mod3(max_i + 2)][1], vs[mod3(max_i + 2)][2]);
-
     GEO::vec3 n_v0v1 = GEO::normalize(v1 - v0);
-    for (int n = 0; n <= N; n++) {
-//        ps.push_back(v0 + n_v0v1 * sampling_dist * n);
-        if (tree.is_out_sf_envelope(v0 + n_v0v1 * sampling_dist * n, eps_2, prev_facet, sq_dist, nearest_point))
+    for (int n = 0; n <= N; n++)
+        if (sample(v0 + n_v0v1 * sampling_dist * n))
             return true;
-    }
-//    ps.push_back(v1);
-    if (tree.is_out_sf_envelope(v1, eps_2, prev_facet, sq_dist, nearest_point))
+    if (sample(v1))
         return true;
 
     Scalar h = GEO::distance(GEO::dot((v2 - v0), (v1 - v0)) * (v1 - v0) / ls[max_i] + v0, v2);
     int M = h / (sqrt3_2 * sampling_dist);
-    if (M < 1) {
-//        ps.push_back(v2);
-//        return;
-        return tree.is_out_sf_envelope(v2, eps_2, prev_facet, sq_dist, nearest_point);
-    }
+    if (M < 1)
+        return sample(v2);
 
     GEO::vec3 n_v0v2 = GEO::normalize(v2 - v0);
     GEO::vec3 n_v1v2 = GEO::normalize(v2 - v1);
-    Scalar tan_v0, tan_v1, sin_v0, sin_v1;
-    sin_v0 = GEO::length(GEO::cross((v2 - v0), (v1 - v0))) / (GEO::distance(v0, v2) * GEO::distance(v0, v1));
-    tan_v0 = GEO::length(GEO::cross((v2 - v0), (v1 - v0))) / GEO::dot((v2 - v0), (v1 - v0));
-    tan_v1 = GEO::length(GEO::cross((v2 - v1), (v0 - v1))) / GEO::dot((v2 - v1), (v0 - v1));
-    sin_v1 = GEO::length(GEO::cross((v2 - v1), (v0 - v1))) / (GEO::distance(v1, v2) * GEO::distance(v0, v1));
+    Scalar sin_v0 = GEO::length(GEO::cross((v2 - v0), (v1 - v0))) / (GEO::distance(v0, v2) * GEO::distance(v0, v1));
+    Scalar tan_v0 = GEO::length(GEO::cross((v2 - v0), (v1 - v0))) / GEO::dot((v2 - v0), (v1 - v0));
+    Scalar sin_v1 = GEO::length(GEO::cross((v2 - v1), (v0 - v1))) / (GEO::distance(v1, v2) * GEO::distance(v0, v1));
 
     for (int m = 1; m <= M; m++) {
         int n = sqrt3_2 / tan_v0 * m + 0.5;
         int n1 = sqrt3_2 / tan_v0 * m;
-        if (m % 2 == 0 && n == n1) {
+        if (m % 2 == 0 && n == n1)
             n += 1;
-        }
         GEO::vec3 v0_m = v0 + m * sqrt3_2 * sampling_dist / sin_v0 * n_v0v2;
         GEO::vec3 v1_m = v1 + m * sqrt3_2 * sampling_dist / sin_v1 * n_v1v2;
         if (GEO::distance(v0_m, v1_m) <= sampling_dist)
@@ -911,27 +702,21 @@ bool floatTetWild::sample_triangle_and_check_is_out(const std::array<Vector3, 3>
         Scalar delta_d = ((n + (m % 2) / 2.0) - m * sqrt3_2 / tan_v0) * sampling_dist;
         GEO::vec3 v = v0_m + delta_d * n_v0v1;
         int N1 = GEO::distance(v, v1_m) / sampling_dist;
-        for (int i = 0; i <= N1; i++) {
-//            ps.push_back(v + i * n_v0v1 * sampling_dist);
-            if (tree.is_out_sf_envelope(v + i * n_v0v1 * sampling_dist, eps_2, prev_facet, sq_dist, nearest_point))
+        for (int i = 0; i <= N1; i++)
+            if (sample(v + i * n_v0v1 * sampling_dist))
                 return true;
-        }
     }
-//    ps.push_back(v2);
-    if (tree.is_out_sf_envelope(v2, eps_2, prev_facet, sq_dist, nearest_point))
+    if (sample(v2))
         return true;
 
-    //sample edges
     N = sqrt(ls[mod3(max_i + 1)]) / sampling_dist;
     if (N > 1) {
         if (N == int(N))
             N -= 1;
         GEO::vec3 n_v1v2 = GEO::normalize(v2 - v1);
-        for (int n = 1; n <= N; n++) {
-//            ps.push_back(v1 + n_v1v2 * sampling_dist * n);
-            if (tree.is_out_sf_envelope(v1 + n_v1v2 * sampling_dist * n, eps_2, prev_facet, sq_dist, nearest_point))
+        for (int n = 1; n <= N; n++)
+            if (sample(v1 + n_v1v2 * sampling_dist * n))
                 return true;
-        }
     }
 
     N = sqrt(ls[mod3(max_i + 2)]) / sampling_dist;
@@ -939,14 +724,28 @@ bool floatTetWild::sample_triangle_and_check_is_out(const std::array<Vector3, 3>
         if (N == int(N))
             N -= 1;
         GEO::vec3 n_v2v0 = GEO::normalize(v0 - v2);
-        for (int n = 1; n <= N; n++) {
-//            ps.push_back(v2 + n_v2v0 * sampling_dist * n);
-            if (tree.is_out_sf_envelope(v2 + n_v2v0 * sampling_dist * n, eps_2, prev_facet, sq_dist, nearest_point))
+        for (int n = 1; n <= N; n++)
+            if (sample(v2 + n_v2v0 * sampling_dist * n))
                 return true;
-        }
     }
-
     return false;
+}
+}
+
+void floatTetWild::sample_triangle(const std::array<Vector3, 3>& vs, std::vector<GEO::vec3>& ps, Scalar sampling_dist) {
+    for_each_triangle_sample(vs, sampling_dist, [&](const GEO::vec3& point) {
+        ps.push_back(point);
+        return false;
+    });
+}
+
+bool floatTetWild::sample_triangle_and_check_is_out(const std::array<Vector3, 3>& vs, Scalar sampling_dist,
+        Scalar eps_2, const AABBWrapper& tree, GEO::index_t& prev_facet){
+    GEO::vec3 nearest_point;
+    double sq_dist = std::numeric_limits<double>::max();
+    return for_each_triangle_sample(vs, sampling_dist, [&](const GEO::vec3& point) {
+        return tree.is_out_sf_envelope(point, eps_2, prev_facet, sq_dist, nearest_point);
+    });
 }
 
 void floatTetWild::get_new_tet_slots(Mesh& mesh, int n, std::vector<int>& new_conn_tets) {

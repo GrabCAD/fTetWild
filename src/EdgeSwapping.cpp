@@ -68,21 +68,17 @@ void floatTetWild::edge_swapping(Mesh& mesh) {
                 break;
         }
 
-        bool is_success = false;
         std::vector<std::array<int, 2>> new_edges;
         if (n12_t_ids.size() == 3 && remove_an_edge_32(mesh, v_ids[0], v_ids[1], n12_t_ids, new_edges)) {
             suc_counter3++;
-            is_success = true;
 //            output_info(mesh);
         }
         if (n12_t_ids.size() == 4 && remove_an_edge_44(mesh, v_ids[0], v_ids[1], n12_t_ids, new_edges)) {
             suc_counter4++;
-            is_success = true;
 //            output_info(mesh);
         }
         if (n12_t_ids.size() == 5 && remove_an_edge_56(mesh, v_ids[0], v_ids[1], n12_t_ids, new_edges)) {
             suc_counter5++;
-            is_success = true;
 //            output_info(mesh);
         }
 

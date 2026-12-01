@@ -12,6 +12,16 @@ endif()
 
 # Shortcut function
 function(float_tetwild_download_project name)
+    if(FLOAT_TETWILD_SKIP_DOWNLOAD)
+        file(GLOB dependency_contents "${FLOAT_TETWILD_EXTERNAL}/${name}/*")
+        if(NOT IS_DIRECTORY "${FLOAT_TETWILD_EXTERNAL}/${name}" OR NOT dependency_contents)
+            message(FATAL_ERROR
+                "Missing or empty dependency ${name} at ${FLOAT_TETWILD_EXTERNAL}/${name}; "
+                "disable FLOAT_TETWILD_SKIP_DOWNLOAD to download it")
+        endif()
+        return()
+    endif()
+
     download_project(
         PROJ         ${name}
         SOURCE_DIR   ${FLOAT_TETWILD_EXTERNAL}/${name}
@@ -23,14 +33,6 @@ function(float_tetwild_download_project name)
 endfunction()
 
 ################################################################################
-
-## libigl
-function(float_tetwild_download_libigl)
-    float_tetwild_download_project(libigl
-        GIT_REPOSITORY https://github.com/libigl/libigl.git
-        GIT_TAG        45cfc79fede992ea3923ded9de3c21d1c4faced1
-    )
-endfunction()
 
 ## Json
 function(float_tetwild_download_json)
@@ -85,16 +87,6 @@ function(float_tetwild_download_spdlog)
     float_tetwild_download_project(spdlog
         URL         https://github.com/gabime/spdlog/archive/v1.3.1.tar.gz
         URL_MD5     3c17dd6983de2a66eca8b5a0b213d29f
-    )
-endfunction()
-
-## Geogram LGPL
-function(float_tetwild_download_geogram)
-    float_tetwild_download_project(geogram
-#        GIT_REPOSITORY   https://github.com/polyfem/geogram.git
-#        GIT_TAG          e6b9612f1146370e40deaa341b4dd7ef90502102
-            GIT_REPOSITORY https://github.com/Yixin-Hu/geogram
-            GIT_TAG        b613750341a6cdd31ae8df80ecfc26ac7ca1a6ad
     )
 endfunction()
 

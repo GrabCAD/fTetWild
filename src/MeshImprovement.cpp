@@ -15,7 +15,6 @@
 #include <floattetwild/VertexSmoothing.h>
 #include <floattetwild/Parameters.h>
 #include <floattetwild/MeshIO.hpp>
-//#include <floattetwild/FastWindingNumber.hpp>
 #include <floattetwild/CSGTreeParser.hpp>
 
 //#include <floattetwild/FloatTetCutting.h>
@@ -30,34 +29,127 @@
 #include <floattetwild/MshLoader.h>
 #include <geogram/mesh/mesh_AABB.h>
 
+#include <algorithm>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+
+#ifdef FLOAT_TETWILD_USE_TBB
+#include <tbb/parallel_for.h>
+#include <tbb/task_arena.h>
+#endif
+
 //#define USE_FWN true
+
+namespace {
+void winding_numbers(const floatTetWild::Parameters& params,
+                     const Eigen::MatrixXd& vertices, const Eigen::MatrixXi& faces,
+                     const Eigen::MatrixXd& points, Eigen::VectorXd& values) {
+    if (params.num_threads == 0)
+        throw std::invalid_argument("The number of threads must be positive.");
+
+    // libigl's winding-number hierarchy stores root vertices in shared static storage.
+    static std::mutex hierarchy_mutex;
+    std::lock_guard<std::mutex> lock(hierarchy_mutex);
+
+#ifndef FLOAT_TETWILD_USE_TBB
+    if (params.num_threads != 1) {
+        igl::winding_number(vertices, faces, points, values);
+        return;
+    }
+#endif
+
+    igl::WindingNumberAABB<Eigen::RowVector3d, Eigen::MatrixXd, Eigen::MatrixXi>
+        hierarchy(vertices, faces);
+    hierarchy.grow();
+    values.resize(points.rows());
+
+#ifdef FLOAT_TETWILD_USE_TBB
+    const unsigned int available = std::max(1u, std::thread::hardware_concurrency());
+    const int threads = static_cast<int>(std::min(params.num_threads, available));
+    if (threads > 1 && points.rows() >= 10000) {
+        tbb::task_arena arena(threads);
+        arena.execute([&] {
+            tbb::parallel_for(Eigen::Index(0), points.rows(), [&](Eigen::Index i) {
+                values(i) = hierarchy.winding_number(points.row(i));
+            });
+        });
+        return;
+    }
+#endif
+    for (Eigen::Index i = 0; i < points.rows(); ++i)
+        values(i) = hierarchy.winding_number(points.row(i));
+}
+
+Eigen::MatrixXd tet_centroids(const floatTetWild::Mesh& mesh) {
+    Eigen::MatrixXd centroids(mesh.get_t_num(), 3);
+    centroids.setZero();
+    int index = 0;
+    for (const auto& tet : mesh.tets) {
+        if (tet.is_removed)
+            continue;
+        for (int j = 0; j < 4; j++)
+            centroids.row(index) += mesh.tet_vertices[tet[j]].pos.cast<double>();
+        centroids.row(index) /= 4.0;
+        index++;
+    }
+    return centroids;
+}
+
+void remove_unreferenced_vertices(floatTetWild::Mesh& mesh) {
+    for (auto& vertex : mesh.tet_vertices) {
+        if (vertex.is_removed)
+            continue;
+        vertex.is_removed = std::none_of(vertex.conn_tets.begin(), vertex.conn_tets.end(),
+                                         [&](int t_id) { return !mesh.tets[t_id].is_removed; });
+    }
+}
+
+template <typename Operation>
+void run_operation(floatTetWild::Mesh& mesh, const floatTetWild::AABBWrapper& tree,
+                   int count, const char* name, floatTetWild::StateInfo::OpId id,
+                   bool untangle_first, const Operation& operation) {
+    igl::Timer timer;
+    for (int i = 0; i < count; ++i) {
+        timer.start();
+        std::cout << name << "..." << std::endl;
+        if (untangle_first)
+            floatTetWild::untangle(mesh);
+        operation();
+        const double time = timer.getElapsedTime();
+        std::cout << name << " done!" << std::endl;
+        std::cout << "time = " << time << "s" << std::endl;
+        const int v_num = mesh.get_v_num();
+        const int t_num = mesh.get_t_num();
+        floatTetWild::Scalar max_energy, avg_energy;
+        floatTetWild::get_max_avg_energy(mesh, max_energy, avg_energy);
+        std::cout << "#v = " << v_num << std::endl;
+        std::cout << "#t = " << t_num << std::endl;
+        std::cout << "max_energy = " << max_energy << std::endl;
+        std::cout << "avg_energy = " << avg_energy << std::endl;
+        floatTetWild::stats().record(id, time, v_num, t_num, max_energy, avg_energy);
+        floatTetWild::output_info(mesh, tree);
+    }
+}
+}
 
 void floatTetWild::init(Mesh &mesh, AABBWrapper& tree) {
     cout << "initializing..." << endl;
-//    for (auto &t: mesh.tets) {
-//        if (t.is_removed)
-//            continue;
-//        t.quality = get_quality(mesh, t);
-//    }
 
     for (auto &v: mesh.tet_vertices) {
         if (v.is_removed)
             continue;
         v.is_on_surface = false;
         v.is_on_bbox = false;
-//        v.is_on_boundary = false;
     }
-    int cnt = 0;
     for (auto &t: mesh.tets) {
         if (t.is_removed)
             continue;
         for (int j = 0; j < 4; j++) {
-//            if (t.is_surface_fs[j] != NOT_SURFACE) {
             if (t.is_surface_fs[j] <= 0) {
                 mesh.tet_vertices[t[mod4(j + 1)]].is_on_surface = true;
                 mesh.tet_vertices[t[mod4(j + 2)]].is_on_surface = true;
                 mesh.tet_vertices[t[mod4(j + 3)]].is_on_surface = true;
-                cnt++;
             }
             if (t.is_bbox_fs[j] != NOT_BBOX) {
                 mesh.tet_vertices[t[mod4(j + 1)]].is_on_bbox = true;
@@ -66,57 +158,6 @@ void floatTetWild::init(Mesh &mesh, AABBWrapper& tree) {
             }
         }
     }
-
-    //todo: after all faces are inserted, mark true is_on_boundary
-
-//    //vertices: mark is_on_boundary
-//    std::vector<std::array<int, 2>> b_edges;
-//    b_edges.reserve(cnt*3);
-//    for (auto &t: mesh.tets) {
-//        if (t.is_removed)
-//            continue;
-//        for (int j = 0; j < 4; j++) {
-//            if (t.is_surface_fs[j] < 0) {
-//                for (int k = 0; k < 3; k++) {
-//                    std::array<int, 2> e = {{t[mod4(j + 1 + k)], t[mod4(j + 1 + mod3(k + 1))]}};
-//                    if (e[0] > e[1])
-//                        std::swap(e[0], e[1]);
-//                    b_edges.push_back(e);
-//                }
-//            }
-//        }
-//    }
-//    std::sort(b_edges.begin(), b_edges.end());
-//
-//    bool is_unique = true;
-//    for (int i = 0; i < b_edges.size() - 1; i++) {
-//        if (b_edges[i] == b_edges[i + 1]) {
-//            is_unique = false;
-//        } else {
-//            if (is_unique) {
-//                mesh.tet_vertices[b_edges[i][0]].is_on_boundary = true;
-//                mesh.tet_vertices[b_edges[i][1]].is_on_boundary = true;
-//            }
-//            is_unique = true;
-//        }
-//    }
-//    if (is_unique) {
-//        mesh.tet_vertices[b_edges.back()[0]].is_on_boundary = true;
-//        mesh.tet_vertices[b_edges.back()[1]].is_on_boundary = true;
-//    }
-//
-//    //rebuild b_tree
-//    tree.init_tmp_b_mesh_and_tree(mesh, b_edges);
-
-
-//    std::ofstream fout("not_bp.obj");
-//    for(auto& v:mesh.tet_vertices){
-//        if(v.is_removed)
-//            continue;
-//        if(v.is_on_surface && !v.is_on_boundary)
-//            fout<<"v "<<v.pos.transpose()<<endl;
-//    }
-//    fout.close();
 
     if (mesh.params.log_level<3) {
         output_surface(mesh, mesh.params.output_path + "_" + mesh.params.postfix + "_cutting");
@@ -323,85 +364,14 @@ void floatTetWild::cleanup_empty_slots(Mesh &mesh, double percentage) {
 }
 
 void floatTetWild::operation(Mesh &mesh, AABBWrapper& tree, const std::array<int, 4> &ops){
-    igl::Timer igl_timer;
-    int v_num, t_num;
-    double max_energy, avg_energy;
-    double time;
-
-    for (int i = 0; i < ops[0]; i++) {
-        igl_timer.start();
-        cout << "edge splitting..." << endl;
-        untangle(mesh);
-        edge_splitting(mesh, tree);
-        time = igl_timer.getElapsedTime();
-        cout << "edge splitting done!" << endl;
-        cout << "time = " << time << "s" << endl;
-        v_num = mesh.get_v_num();
-        t_num = mesh.get_t_num();
-        get_max_avg_energy(mesh, max_energy, avg_energy);
-        cout << "#v = " << v_num << endl;
-        cout << "#t = " << t_num << endl;
-        cout << "max_energy = " << max_energy << endl;
-        cout << "avg_energy = " << avg_energy << endl;
-        stats().record(StateInfo::splitting_id, time, v_num, t_num, max_energy, avg_energy);
-        output_info(mesh, tree);
-    }
-
-    for (int i = 0; i < ops[1]; i++) {
-        igl_timer.start();
-        cout << "edge collapsing..." << endl;
-        untangle(mesh);
-        edge_collapsing(mesh, tree);
-        time = igl_timer.getElapsedTime();
-        cout << "edge collapsing done!" << endl;
-        cout << "time = " << time << "s" << endl;
-        v_num = mesh.get_v_num();
-        t_num = mesh.get_t_num();
-        get_max_avg_energy(mesh, max_energy, avg_energy);
-        cout << "#v = " << v_num << endl;
-        cout << "#t = " << t_num << endl;
-        cout << "max_energy = " << max_energy << endl;
-        cout << "avg_energy = " << avg_energy << endl;
-        stats().record(StateInfo::collapsing_id, time, v_num, t_num, max_energy, avg_energy);
-        output_info(mesh, tree);
-    }
-
-    for (int i = 0; i < ops[2]; i++) {
-        igl_timer.start();
-        cout << "edge swapping..." << endl;
-        untangle(mesh);
-        edge_swapping(mesh);
-        time = igl_timer.getElapsedTime();
-        cout << "edge swapping done!" << endl;
-        cout << "time = " << time << "s" << endl;
-        v_num = mesh.get_v_num();
-        t_num = mesh.get_t_num();
-        get_max_avg_energy(mesh, max_energy, avg_energy);
-        cout << "#v = " << v_num << endl;
-        cout << "#t = " << t_num << endl;
-        cout << "max_energy = " << max_energy << endl;
-        cout << "avg_energy = " << avg_energy << endl;
-        stats().record(StateInfo::swapping_id, time, v_num, t_num, max_energy, avg_energy);
-        output_info(mesh, tree);
-    }
-
-    for (int i = 0; i < ops[3]; i++) {
-        igl_timer.start();
-        cout << "vertex smoothing..." << endl;
-        vertex_smoothing(mesh, tree);
-        time = igl_timer.getElapsedTime();
-        cout << "vertex smoothing done!" << endl;
-        cout << "time = " << time << "s" << endl;
-        v_num = mesh.get_v_num();
-        t_num = mesh.get_t_num();
-        get_max_avg_energy(mesh, max_energy, avg_energy);
-        cout << "#v = " << v_num << endl;
-        cout << "#t = " << t_num << endl;
-        cout << "max_energy = " << max_energy << endl;
-        cout << "avg_energy = " << avg_energy << endl;
-        stats().record(StateInfo::smoothing_id, time, v_num, t_num, max_energy, avg_energy);
-        output_info(mesh, tree);
-    }
+    run_operation(mesh, tree, ops[0], "edge splitting", StateInfo::splitting_id, true,
+                  [&] { edge_splitting(mesh, tree); });
+    run_operation(mesh, tree, ops[1], "edge collapsing", StateInfo::collapsing_id, true,
+                  [&] { edge_collapsing(mesh, tree); });
+    run_operation(mesh, tree, ops[2], "edge swapping", StateInfo::swapping_id, true,
+                  [&] { edge_swapping(mesh); });
+    run_operation(mesh, tree, ops[3], "vertex smoothing", StateInfo::smoothing_id, false,
+                  [&] { vertex_smoothing(mesh, tree); });
 }
 
 void floatTetWild::operation(const std::vector<Vector3> &input_vertices, const std::vector<Vector3i> &input_faces, const std::vector<int> &input_tags, std::vector<bool> &is_face_inserted,
@@ -409,97 +379,11 @@ void floatTetWild::operation(const std::vector<Vector3> &input_vertices, const s
     operation(mesh, tree, {{ops[0], ops[1], ops[2], ops[3]}});
 
     igl::Timer igl_timer;
-//    int v_num, t_num;
-//    double max_energy, avg_energy;
-//    double time;
-//
-//    for (int i = 0; i < ops[0]; i++) {
-//        igl_timer.start();
-//        cout << "edge splitting..." << endl;
-//        untangle(mesh);
-//        edge_splitting(mesh, tree);
-//        time = igl_timer.getElapsedTime();
-//        cout << "edge splitting done!" << endl;
-//        cout << "time = " << time << "s" << endl;
-//        v_num = mesh.get_v_num();
-//        t_num = mesh.get_t_num();
-//        get_max_avg_energy(mesh, max_energy, avg_energy);
-//        cout << "#v = " << v_num << endl;
-//        cout << "#t = " << t_num << endl;
-//        cout << "max_energy = " << max_energy << endl;
-//        cout << "avg_energy = " << avg_energy << endl;
-//        stats().record(StateInfo::splitting_id, time, v_num, t_num, max_energy, avg_energy);
-//        output_info(mesh, tree);
-//    }
-//
-//    for (int i = 0; i < ops[1]; i++) {
-//        igl_timer.start();
-//        cout << "edge collapsing..." << endl;
-//        untangle(mesh);
-//        edge_collapsing(mesh, tree);
-//        time = igl_timer.getElapsedTime();
-//        cout << "edge collapsing done!" << endl;
-//        cout << "time = " << time << "s" << endl;
-//        v_num = mesh.get_v_num();
-//        t_num = mesh.get_t_num();
-//        get_max_avg_energy(mesh, max_energy, avg_energy);
-//        cout << "#v = " << v_num << endl;
-//        cout << "#t = " << t_num << endl;
-//        cout << "max_energy = " << max_energy << endl;
-//        cout << "avg_energy = " << avg_energy << endl;
-//        stats().record(StateInfo::collapsing_id, time, v_num, t_num, max_energy, avg_energy);
-//        output_info(mesh, tree);
-//    }
-//
-//    for (int i = 0; i < ops[2]; i++) {
-//        igl_timer.start();
-//        cout << "edge swapping..." << endl;
-//        untangle(mesh);
-//        edge_swapping(mesh);
-//        time = igl_timer.getElapsedTime();
-//        cout << "edge swapping done!" << endl;
-//        cout << "time = " << time << "s" << endl;
-//        v_num = mesh.get_v_num();
-//        t_num = mesh.get_t_num();
-//        get_max_avg_energy(mesh, max_energy, avg_energy);
-//        cout << "#v = " << v_num << endl;
-//        cout << "#t = " << t_num << endl;
-//        cout << "max_energy = " << max_energy << endl;
-//        cout << "avg_energy = " << avg_energy << endl;
-//        stats().record(StateInfo::swapping_id, time, v_num, t_num, max_energy, avg_energy);
-//        output_info(mesh, tree);
-//    }
-//
-//    for (int i = 0; i < ops[3]; i++) {
-//        igl_timer.start();
-//        cout << "vertex smoothing..." << endl;
-//        vertex_smoothing(mesh, tree);
-//        time = igl_timer.getElapsedTime();
-//        cout << "vertex smoothing done!" << endl;
-//        cout << "time = " << time << "s" << endl;
-//        v_num = mesh.get_v_num();
-//        t_num = mesh.get_t_num();
-//        get_max_avg_energy(mesh, max_energy, avg_energy);
-//        cout << "#v = " << v_num << endl;
-//        cout << "#t = " << t_num << endl;
-//        cout << "max_energy = " << max_energy << endl;
-//        cout << "avg_energy = " << avg_energy << endl;
-//        stats().record(StateInfo::smoothing_id, time, v_num, t_num, max_energy, avg_energy);
-//        output_info(mesh, tree);
-//    }
 
     if (!mesh.is_input_all_inserted) {
         pausee();
 
         for (int i = 0; i < ops[4]; i++) {
-//            //reset boundary points
-//            for (auto &v: mesh.tet_vertices) {
-//                if (v.is_removed)
-//                    continue;
-//                v.is_on_boundary = false;
-//                v.on_boundary_e_id = -1;
-//            }
-            //
             igl_timer.start();
             insert_triangles(input_vertices, input_faces, input_tags, mesh, is_face_inserted, tree, true);
             init(mesh, tree);
@@ -538,76 +422,6 @@ void floatTetWild::operation(const std::vector<Vector3> &input_vertices, const s
             }
         }
 
-//        for (int i = 0; i < ops[4]; i++) {
-//            if(!mesh.is_input_all_inserted) {
-//                //check isolate boundary points
-//                for (auto &v: mesh.tet_vertices) {
-//                    if (v.is_removed || !v.is_on_boundary)
-//                        continue;
-//                    if (is_point_out_boundary_envelope(mesh, v.pos, tree))
-//                        v.is_on_boundary = false;
-//                }
-//            }
-//
-////            std::ofstream fout("bp_del.obj");
-////            for(auto& v:mesh.tet_vertices){
-////                if(v.is_removed)
-////                    continue;
-////                if(v.is_on_boundary)
-////                    fout<<"v "<<v.pos.transpose()<<endl;
-////            }
-////            fout.close();
-//
-////            pausee();
-//            igl_timer.start();
-//
-//            mesh.reset_t_empty_start();
-//            mesh.reset_v_empty_start();
-//
-//            for (int t_id = 0; t_id < mesh.tets.size(); t_id++) {
-//                if (mesh.tets[t_id].is_removed)
-//                    continue;
-//                mesh.tets[t_id].opp_t_ids = {{OPP_T_ID_UNKNOWN, OPP_T_ID_UNKNOWN, OPP_T_ID_UNKNOWN, OPP_T_ID_UNKNOWN}};
-//            }
-//
-//            //todo: keep track of opp_t_ids
-////        for (int t_id = 0; t_id < mesh.tets.size(); t_id++) {
-////            if (mesh.tets[t_id].is_removed)
-////                continue;
-////            for (int j = 0; j < 4; j++)
-////                mesh.tets[t_id].opp_t_ids[j] = -1;
-////        }
-////
-////        for (int t_id = 0; t_id < mesh.tets.size(); t_id++) {
-////            if (mesh.tets[t_id].is_removed)
-////                continue;
-////
-////            for (int j = 0; j < 4; j++) {
-////                if (mesh.tets[t_id].opp_t_ids[j] >= 0)
-////                    continue;
-////
-////                int opp_t_id = get_opp_t_id(mesh, t_id, j);
-////                if (opp_t_id < 0)
-////                    continue;
-////                mesh.tets[t_id].opp_t_ids[j] = opp_t_id;
-////                for (int k = 0; k < 4; k++) {
-////                    if (mesh.tets[opp_t_id][k] != mesh.tets[t_id][(j + 1) % 4]
-////                        && mesh.tets[opp_t_id][k] != mesh.tets[t_id][(j + 2) % 4]
-////                        && mesh.tets[opp_t_id][k] != mesh.tets[t_id][(j + 3) % 4])
-////                        mesh.tets[opp_t_id].opp_t_ids[k] = t_id;
-////                }
-////            }
-////        }
-//
-//            cutting(input_vertices, input_faces, input_tags, mesh, is_face_inserted, tree, true);
-//            init(mesh, tree);
-//
-//            stats().record(StateInfo::cutting_id, igl_timer.getElapsedTimeInSec(),
-//                                                           mesh.get_v_num(), mesh.get_t_num(),
-//                                                           mesh.get_max_energy(), mesh.get_avg_energy(),
-//                                                           std::count(is_face_inserted.begin(), is_face_inserted.end(),
-//                                                                      false));
-//        }
     }
 }
 
@@ -622,7 +436,7 @@ bool floatTetWild::update_scaling_field(Mesh &mesh, Scalar max_energy) {
 //    if(is_hit_min)
 //        radius0 *= 2;
 
-    static const Scalar stop_filter_energy = mesh.params.stop_energy * 0.8;
+    const Scalar stop_filter_energy = mesh.params.stop_energy * 0.8;
 
     Scalar filter_energy = max_energy / 100 > stop_filter_energy ? max_energy / 100 : stop_filter_energy;
 //    if(filter_energy > 1e3)
@@ -1173,14 +987,6 @@ int floatTetWild::get_max_p(const Mesh &mesh)
 #include <floattetwild/Predicates.hpp>
 
 void floatTetWild::output_surface(Mesh& mesh, const std::string& filename) {
-#define SF_CONDITION t.is_surface_fs[j]<=0
-//#define SF_CONDITION t.is_surface_fs[j]!=NOT_SURFACE
-//#define SF_CONDITION t.is_surface_fs[j]<=0&&t.surface_tags[j]==2
-//#define SF_CONDITION t.is_bbox_fs[j]==2
-//#define SF_CONDITION t.is_bbox_fs[j]!=NOT_BBOX
-//#define SF_CONDITION t.opp_t_ids[j]<0
-
-    auto &tets = mesh.tets;
     auto &tet_vertices = mesh.tet_vertices;
 
     int cnt = 0;
@@ -1188,7 +994,7 @@ void floatTetWild::output_surface(Mesh& mesh, const std::string& filename) {
         if (t.is_removed)
             continue;
         for (int j = 0; j < 4; j++) {
-            if (SF_CONDITION)
+            if (t.is_surface_fs[j] <= 0)
                 cnt++;
         }
     }
@@ -1201,7 +1007,7 @@ void floatTetWild::output_surface(Mesh& mesh, const std::string& filename) {
         if (t.is_removed)
             continue;
         for (int j = 0; j < 4; j++) {
-            if (SF_CONDITION) {
+            if (t.is_surface_fs[j] <= 0) {
                 for (int k = 0; k < 3; k++)
                     V_sf.row(cnt * 3 + k) = tet_vertices[t[(j + k + 1) % 4]].pos;
                 if (Predicates::orient_3d(tet_vertices[t[(j + 1) % 4]].pos, tet_vertices[t[(j + 2) % 4]].pos,
@@ -1216,79 +1022,6 @@ void floatTetWild::output_surface(Mesh& mesh, const std::string& filename) {
     }
     igl::writeSTL(filename + ".stl", Eigen::MatrixXd(V_sf), Eigen::MatrixXi(F_sf));
 }
-
-//void floatTetWild::apply_sizingfield(const Eigen::VectorXd& V_in, const Eigen::VectorXi& T_in, const Eigen::VectorXd& values,
-//        Mesh& mesh, AABBWrapper& tree) {
-//
-//    auto &tet_vertices = mesh.tet_vertices;
-//    auto &tets = mesh.tets;
-//
-////    PyMesh::MshLoader mshLoader(mesh.params.background_mesh);
-////    Eigen::VectorXd V_in = mshLoader.get_nodes();
-////    Eigen::VectorXi T_in = mshLoader.get_elements();
-////    Eigen::VectorXd values = mshLoader.get_node_field("values");
-////    if (V_in.rows() == 0 || T_in.rows() == 0 || values.rows() == 0)
-////        return;
-//
-//    logger().debug("Applying sizing field...");
-//
-//    GEO::Mesh bg_mesh;
-//    bg_mesh.vertices.clear();
-//    bg_mesh.vertices.create_vertices((int) V_in.rows() / 3);
-//    for (int i = 0; i < V_in.rows() / 3; i++) {
-//        GEO::vec3 &p = bg_mesh.vertices.point(i);
-//        for (int j = 0; j < 3; j++)
-//            p[j] = V_in(i * 3 + j);
-//    }
-//    bg_mesh.cells.clear();
-//    bg_mesh.cells.create_tets((int) T_in.rows() / 4);
-//    for (int i = 0; i < T_in.rows() / 4; i++) {
-//        for (int j = 0; j < 4; j++)
-//            bg_mesh.cells.set_vertex(i, j, T_in(i * 4 + j));
-//    }
-//
-//    GEO::MeshCellsAABB bg_aabb(bg_mesh, false);
-//    for (auto &p: tet_vertices) {
-//        if (p.is_removed)
-//            continue;
-//
-//        p.sizing_scalar = 1;//reset scalar
-//        GEO::vec3 geo_p(p.pos[0], p.pos[1], p.pos[2]);
-//        int bg_t_id = bg_aabb.containing_tet(geo_p);
-//        if (bg_t_id == GEO::MeshCellsAABB::NO_TET)
-//            continue;
-//
-//        //compute barycenter
-//        std::array<Vector3, 4> vs;
-//        for (int j = 0; j < 4; j++) {
-//            vs[j] = Vector3(V_in(T_in(bg_t_id * 4 + j) * 3), V_in(T_in(bg_t_id * 4 + j) * 3 + 1),
-//                            V_in(T_in(bg_t_id * 4 + j) * 3 + 2));
-//        }
-//        double value = 0;
-//        for (int j = 0; j < 4; j++) {
-//            Vector3 n = ((vs[(j + 1) % 4] - vs[j]).cross(vs[(j + 2) % 4] - vs[j])).normalized();
-//            double d = (vs[(j + 3) % 4] - vs[j]).dot(n);
-//            if(d == 0)
-//                continue;
-//            double weight = abs((p.pos - vs[j]).dot(n) / d);
-//            value += weight * values(T_in(bg_t_id * 4 + (j + 3) % 4));
-//        }
-//        p.sizing_scalar = value / mesh.params.ideal_edge_length;
-////        cout<<p.sizing_scalar<<endl;
-//    }
-//
-//    int num_tets = mesh.get_t_num();
-//    for (int i = 0; i < 20; i++) {
-//        operation(mesh, tree);
-//        double tmp_num_tets = mesh.get_t_num();
-//        double max_energy = mesh.get_max_energy();
-//        cout<<"/////////"<<i<<" "<<max_energy<<endl;
-//        if ((tmp_num_tets - num_tets) / num_tets < 0.02
-//            && max_energy < mesh.params.stop_energy) //refinement and quality enough
-//            break;
-//        num_tets = tmp_num_tets;
-//    }
-//}
 
 void floatTetWild::apply_sizingfield(Mesh& mesh, AABBWrapper& tree) {
     logger().debug("Applying sizing field...");
@@ -1387,9 +1120,6 @@ void floatTetWild::apply_coarsening(Mesh& mesh, AABBWrapper& tree) {
 #include <igl/remove_duplicate_vertices.h>
 #include <floattetwild/TriangleInsertion.h>
 void floatTetWild::get_tracked_surface(Mesh& mesh, Eigen::Matrix<Scalar, Eigen::Dynamic, 3> &V_sf, Eigen::Matrix<int, Eigen::Dynamic, 3> &F_sf, int c_id) {
-#define SF_CONDITION t.is_surface_fs[j]<=0&&t.surface_tags[j]==c_id
-
-    auto &tets = mesh.tets;
     auto &tet_vertices = mesh.tet_vertices;
 
     int cnt = 0;
@@ -1397,7 +1127,7 @@ void floatTetWild::get_tracked_surface(Mesh& mesh, Eigen::Matrix<Scalar, Eigen::
         if (t.is_removed)
             continue;
         for (int j = 0; j < 4; j++) {
-            if (SF_CONDITION)
+            if (t.is_surface_fs[j] <= 0 && t.surface_tags[j] == c_id)
                 cnt++;
         }
     }
@@ -1409,7 +1139,7 @@ void floatTetWild::get_tracked_surface(Mesh& mesh, Eigen::Matrix<Scalar, Eigen::
         if (t.is_removed)
             continue;
         for (int j = 0; j < 4; j++) {
-            if (SF_CONDITION) {
+            if (t.is_surface_fs[j] <= 0 && t.surface_tags[j] == c_id) {
                 for (int k = 0; k < 3; k++)
                     V_sf.row(cnt * 3 + k) = tet_vertices[t[mod4(j + k + 1)]].pos;
                 if (Predicates::orient_3d(tet_vertices[t[mod4(j + 1)]].pos, tet_vertices[t[mod4(j + 2)]].pos,
@@ -1424,7 +1154,7 @@ void floatTetWild::get_tracked_surface(Mesh& mesh, Eigen::Matrix<Scalar, Eigen::
     }
 //    igl::writeSTL("before_bfs.stl", V_sf, F_sf);
 
-    if (true || mesh.params.correct_surface_orientation) {
+    {
         Eigen::MatrixXd V;
         Eigen::MatrixXi F;
         Eigen::VectorXi _1, _2;
@@ -1488,17 +1218,7 @@ void floatTetWild::correct_tracked_surface_orientation(Mesh &mesh, AABBWrapper& 
 
 void floatTetWild::boolean_operation(Mesh& mesh, const json& csg_tree_with_ids, const std::vector<std::string> &meshes)
 {
-    Eigen::MatrixXd C(mesh.get_t_num(), 3);
-    C.setZero();
-    int index = 0;
-    for (size_t i = 0; i < mesh.tets.size(); i++) {
-        if (mesh.tets[i].is_removed)
-            continue;
-        for (int j = 0; j < 4; j++)
-            C.row(index) += mesh.tet_vertices[mesh.tets[i][j]].pos.cast<double>();
-        C.row(index) /= 4.0;
-        index++;
-    }
+    Eigen::MatrixXd C = tet_centroids(mesh);
 
     int max_id = CSGTreeParser::get_max_id(csg_tree_with_ids);
     std::vector<Eigen::VectorXd> w(max_id + 1);
@@ -1512,12 +1232,8 @@ void floatTetWild::boolean_operation(Mesh& mesh, const json& csg_tree_with_ids, 
         for (int i = 0; i <= max_id; ++i) {
             get_tracked_surface(mesh, vs, fs, i);
 
-//            if (!mesh.params.use_general_wn)
-//                floatTetWild::fast_winding_number(
-//                  Eigen::MatrixXd(vs.cast<double>()), Eigen::MatrixXi(fs), C, w[i]);
-//            else
-                igl::winding_number(
-                  Eigen::MatrixXd(vs.cast<double>()), Eigen::MatrixXi(fs), C, w[i]);
+            winding_numbers(mesh.params,
+                Eigen::MatrixXd(vs.cast<double>()), Eigen::MatrixXi(fs), C, w[i]);
         }
     }
     else {
@@ -1546,12 +1262,8 @@ void floatTetWild::boolean_operation(Mesh& mesh, const json& csg_tree_with_ids, 
             for (int k = 0; k < fs.rows(); ++k)
                 fs.row(k) = Fs[i][k];
 
-//            if (!mesh.params.use_general_wn)
-//                floatTetWild::fast_winding_number(
-//                  Eigen::MatrixXd(vs.cast<double>()), Eigen::MatrixXi(fs), C, w[i]);
-//            else
-                igl::winding_number(
-                  Eigen::MatrixXd(vs.cast<double>()), Eigen::MatrixXi(fs), C, w[i]);
+            winding_numbers(mesh.params,
+                Eigen::MatrixXd(vs.cast<double>()), Eigen::MatrixXi(fs), C, w[i]);
         }
     }
 
@@ -1600,28 +1312,11 @@ void floatTetWild::boolean_operation(Mesh& mesh, int op){
     Eigen::Matrix<int, Eigen::Dynamic, 3> f2;
     get_tracked_surface(mesh, v2, f2, 2);
 
-    Eigen::MatrixXd C(mesh.get_t_num(), 3);
-    C.setZero();
-    int index = 0;
-    for (size_t i = 0; i < mesh.tets.size(); i++) {
-        if (mesh.tets[i].is_removed)
-            continue;
-        for (int j = 0; j < 4; j++)
-            C.row(index) += mesh.tet_vertices[mesh.tets[i][j]].pos.cast<double>();
-        C.row(index) /= 4.0;
-        index++;
-    }
+    Eigen::MatrixXd C = tet_centroids(mesh);
 
     Eigen::VectorXd w1, w2;
-//    if(!mesh.params.use_general_wn) {
-//        floatTetWild::fast_winding_number(Eigen::MatrixXd(v1.cast<double>()), Eigen::MatrixXi(f1), C, w1);
-//        floatTetWild::fast_winding_number(Eigen::MatrixXd(v2.cast<double>()), Eigen::MatrixXi(f2), C, w2);
-//    }else
-    {
-        igl::winding_number(Eigen::MatrixXd(v1.cast<double>()), Eigen::MatrixXi(f1), C, w1);
-        igl::winding_number(Eigen::MatrixXd(v2.cast<double>()), Eigen::MatrixXi(f2), C, w2);
-    }
-
+    winding_numbers(mesh.params, Eigen::MatrixXd(v1.cast<double>()), Eigen::MatrixXi(f1), C, w1);
+    winding_numbers(mesh.params, Eigen::MatrixXd(v2.cast<double>()), Eigen::MatrixXi(f2), C, w2);
 
     int cnt = 0;
     for (int t_id = 0; t_id < mesh.tets.size(); ++t_id) {
@@ -1649,18 +1344,7 @@ void floatTetWild::boolean_operation(Mesh& mesh, int op){
 }
 
 void floatTetWild::filter_outside(Mesh& mesh, bool invert_faces) {
-    Eigen::MatrixXd C(mesh.get_t_num(), 3);
-    C.setZero();
-    int index = 0;
-    for (size_t i = 0; i < mesh.tets.size(); i++) {
-        if (mesh.tets[i].is_removed)
-            continue;
-        for (int j = 0; j < 4; j++)
-            C.row(index) += mesh.tet_vertices[mesh.tets[i][j]].pos.cast<double>();
-        C.row(index) /= 4.0;
-        index++;
-    }
-//    C.conservativeResize(index, 3);
+    Eigen::MatrixXd C = tet_centroids(mesh);
 
     Eigen::Matrix<Scalar, Eigen::Dynamic, 3> V;
     Eigen::Matrix<int, Eigen::Dynamic, 3> F;
@@ -1671,12 +1355,9 @@ void floatTetWild::filter_outside(Mesh& mesh, bool invert_faces) {
         F.col(1) = F.col(2).eval();
         F.col(2) = tmp;
     }
-//    if(!mesh.params.use_general_wn)
-//        floatTetWild::fast_winding_number(Eigen::MatrixXd(V.cast<double>()), Eigen::MatrixXi(F), C, W);
-//    else
-        igl::winding_number(Eigen::MatrixXd(V.cast<double>()), Eigen::MatrixXi(F), C, W);
+    winding_numbers(mesh.params, Eigen::MatrixXd(V.cast<double>()), Eigen::MatrixXi(F), C, W);
 
-    index = 0;
+    int index = 0;
     int n_tets = 0;
     std::vector<bool> old_flags(mesh.tets.size());
     for (int t_id = 0; t_id < mesh.tets.size(); ++t_id) {
@@ -1705,95 +1386,30 @@ void floatTetWild::filter_outside(Mesh& mesh, bool invert_faces) {
         }
     }
 
-    for (auto &v: mesh.tet_vertices) {
-        if (v.is_removed)
-            continue;
-        bool is_remove = true;
-        for (int t_id: v.conn_tets) {
-            if (!mesh.tets[t_id].is_removed) {
-                is_remove = false;
-                break;
-            }
-        }
-        v.is_removed = is_remove;
-    }
+    remove_unreferenced_vertices(mesh);
 }
 
 void floatTetWild::filter_outside(Mesh& mesh, const std::vector<Vector3> &input_vertices, const std::vector<Vector3i> &input_faces){
-    Eigen::MatrixXd C(mesh.get_t_num(), 3);
-    C.setZero();
-    int index = 0;
-    for (size_t i = 0; i < mesh.tets.size(); i++) {
-        if (mesh.tets[i].is_removed)
-            continue;
-        for (int j = 0; j < 4; j++)
-            C.row(index) += mesh.tet_vertices[mesh.tets[i][j]].pos.cast<double>();
-        C.row(index) /= 4.0;
-        index++;
-    }
-//    C.conservativeResize(index, 3);
+    Eigen::MatrixXd C = tet_centroids(mesh);
 
     Eigen::Matrix<Scalar, Eigen::Dynamic, 3> V(input_vertices.size(), 3);
     Eigen::Matrix<int, Eigen::Dynamic, 3> F(input_faces.size(), 3);
-//    get_tracked_surface(mesh, V, F);
-    ///
     for(int i=0;i<input_vertices.size();i++)
         V.row(i) = input_vertices[i];
     for(int i=0;i<input_faces.size();i++)
         F.row(i) = input_faces[i];
-    ///
     Eigen::VectorXd W;
-//    if (invert_faces) {
-//        Eigen::Matrix<int, Eigen::Dynamic, 1> tmp = F.col(1);
-//        F.col(1) = F.col(2).eval();
-//        F.col(2) = tmp;
-//    }
-//    if(!mesh.params.use_general_wn)
-//        floatTetWild::fast_winding_number(Eigen::MatrixXd(V.cast<double>()), Eigen::MatrixXi(F), C, W);
-//    else
-        igl::winding_number(Eigen::MatrixXd(V.cast<double>()), Eigen::MatrixXi(F), C, W);
+    winding_numbers(mesh.params, Eigen::MatrixXd(V.cast<double>()), Eigen::MatrixXi(F), C, W);
 
-    index = 0;
-    int n_tets = 0;
-    std::vector<bool> old_flags(mesh.tets.size());
-    for (int t_id = 0; t_id < mesh.tets.size(); ++t_id) {
-        auto &t = mesh.tets[t_id];
-        old_flags[t_id] = t.is_removed;
-
+    int index = 0;
+    for (auto& t : mesh.tets) {
         if (t.is_removed)
             continue;
-        if (W(index) <= 0.5) {
+        if (W(index) <= 0.5)
             t.is_removed = true;
-        } else
-            n_tets++;
         index++;
     }
-
-//    if (n_tets <= 0) {
-//        if (invert_faces)
-//            logger().error("Empty mesh, problem with inverted faces");
-//        else {
-//            for (int t_id = 0; t_id < mesh.tets.size(); ++t_id) {
-//                auto &t = mesh.tets[t_id];
-//                t.is_removed = old_flags[t_id];
-//            }
-//            logger().debug("Empty mesh trying to reverse the faces");
-//            filter_outside(mesh, true);
-//        }
-//    }
-
-    for (auto &v: mesh.tet_vertices) {
-        if (v.is_removed)
-            continue;
-        bool is_remove = true;
-        for (int t_id: v.conn_tets) {
-            if (!mesh.tets[t_id].is_removed) {
-                is_remove = false;
-                break;
-            }
-        }
-        v.is_removed = is_remove;
-    }
+    remove_unreferenced_vertices(mesh);
 }
 
 void floatTetWild::filter_outside_floodfill(Mesh& mesh, bool invert_faces) {
@@ -1840,18 +1456,7 @@ void floatTetWild::filter_outside_floodfill(Mesh& mesh, bool invert_faces) {
 }
 
 void floatTetWild::mark_outside(Mesh& mesh, bool invert_faces){
-    Eigen::MatrixXd C(mesh.get_t_num(), 3);
-    C.setZero();
-    int index = 0;
-    for (size_t i = 0; i < mesh.tets.size(); i++) {
-        if (mesh.tets[i].is_removed)
-            continue;
-        for (int j = 0; j < 4; j++)
-            C.row(index) += mesh.tet_vertices[mesh.tets[i][j]].pos.cast<double>();
-        C.row(index) /= 4.0;
-        index++;
-    }
-//    C.conservativeResize(index, 3);
+    Eigen::MatrixXd C = tet_centroids(mesh);
 
     Eigen::Matrix<Scalar, Eigen::Dynamic, 3> V;
     Eigen::Matrix<int, Eigen::Dynamic, 3> F;
@@ -1862,12 +1467,9 @@ void floatTetWild::mark_outside(Mesh& mesh, bool invert_faces){
         F.col(2) = tmp;
     }
     Eigen::VectorXd W;
-//    if(!mesh.params.use_general_wn)
-//        floatTetWild::fast_winding_number(Eigen::MatrixXd(V.cast<double>()), Eigen::MatrixXi(F), C, W);
-//    else
-        igl::winding_number(Eigen::MatrixXd(V.cast<double>()), Eigen::MatrixXi(F), C, W);
+    winding_numbers(mesh.params, Eigen::MatrixXd(V.cast<double>()), Eigen::MatrixXi(F), C, W);
 
-    index = 0;
+    int index = 0;
     int n_tets = 0;
     for (auto& t: mesh.tets) {
         if (t.is_removed){

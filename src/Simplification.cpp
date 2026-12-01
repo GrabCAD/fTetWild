@@ -15,13 +15,11 @@
 #include <igl/Timer.h>
 #include <igl/unique_rows.h>
 
+#include <random>
+
 #ifdef FLOAT_TETWILD_USE_TBB
-#include <tbb/task_scheduler_init.h>
 #include <tbb/parallel_for.h>
-#include <tbb/atomic.h>
-#include <tbb/concurrent_vector.h>
 #include <tbb/parallel_sort.h>
-#include <tbb/concurrent_unordered_set.h>
 #endif
 
 void floatTetWild::simplify(std::vector<Vector3>& input_vertices, std::vector<Vector3i>& input_faces, std::vector<int>& input_tags,
@@ -48,50 +46,32 @@ void floatTetWild::simplify(std::vector<Vector3>& input_vertices, std::vector<Ve
     swapping(input_vertices, input_faces, tree, params, v_is_removed, f_is_removed, conn_fs);
     std::cout<<"swapping "<<timer.getElapsedTime()<<std::endl;
 
-    //clean up vs, fs
-    //v
+    // Compact the surviving vertices, faces, and their tags in their original order.
     std::vector<int> map_v_ids(input_vertices.size(), -1);
-    int cnt = 0;
-    for (int i = 0; i < input_vertices.size(); i++) {
+    size_t next_vertex = 0;
+    for (size_t i = 0; i < input_vertices.size(); ++i) {
         if (v_is_removed[i] || conn_fs[i].empty())
             continue;
-        map_v_ids[i] = cnt;
-        cnt++;
+        map_v_ids[i] = static_cast<int>(next_vertex);
+        if (next_vertex != i)
+            input_vertices[next_vertex] = input_vertices[i];
+        ++next_vertex;
     }
+    input_vertices.resize(next_vertex);
 
-    std::vector<Vector3> new_input_vertices(cnt);
-    cnt = 0;
-    for (int i = 0; i < input_vertices.size(); i++) {
-        if (v_is_removed[i] || conn_fs[i].empty())
-            continue;
-        new_input_vertices[cnt++] = input_vertices[i];
-    }
-    input_vertices = new_input_vertices;
-
-    //f
-    cnt = 0;
-    for (int i = 0; i < input_faces.size(); i++) {
+    size_t next_face = 0;
+    for (size_t i = 0; i < input_faces.size(); ++i) {
         if (f_is_removed[i])
             continue;
+        Vector3i face = input_faces[i];
         for (int j = 0; j < 3; j++)
-            input_faces[i][j] = map_v_ids[input_faces[i][j]];
-        cnt++;
+            face[j] = map_v_ids[face[j]];
+        input_faces[next_face] = face;
+        input_tags[next_face] = input_tags[i];
+        ++next_face;
     }
-
-    std::vector<Vector3i> new_input_faces(cnt);
-    std::vector<int> new_input_tags(cnt);
-    cnt = 0;
-    for (int i = 0; i < input_faces.size(); i++) {
-        if (f_is_removed[i])
-            continue;
-        new_input_faces[cnt] = input_faces[i];
-        new_input_tags[cnt] = input_tags[i];
-        cnt++;
-    }
-    input_faces = new_input_faces;
-    input_tags = new_input_tags;
-
-//    flattening(input_vertices, input_faces, tree, params);
+    input_faces.resize(next_face);
+    input_tags.resize(next_face);
 
     remove_duplicates(input_vertices, input_faces, input_tags, params);
 
@@ -114,33 +94,9 @@ void floatTetWild::simplify(std::vector<Vector3>& input_vertices, std::vector<Ve
         }
     }
 
-//    ////////////////////////
-//    //check
-//    auto tmp = input_vertices;
-//    std::sort(tmp.begin(), tmp.end(), [](const Vector3& a, const Vector3& b){
-//       return std::tuple<Scalar, Scalar, Scalar>(a[0], a[1], a[2]) < std::tuple<Scalar, Scalar, Scalar>(b[0], b[1], b[2]);
-//    });
-//    for(int i=0;i<tmp.size()-1;i++){
-//        if(tmp[i]==tmp[i+1]){
-//            cout<<"find duplicates! "<<i<<endl;
-//        }
-//    }
 }
 
 bool floatTetWild::remove_duplicates(std::vector<Vector3>& input_vertices, std::vector<Vector3i>& input_faces, std::vector<int>& input_tags, const Parameters& params) {
-//    std::vector<size_t> indices(input_vertices.size());
-//    for(size_t i=0;i<input_vertices.size();i++)
-//        indices[i] = i;
-//
-//    std::sort(indices.begin(), indices.end(), [&input_vertices](size_t i1, size_t i2) {
-//        return std::make_tuple(input_vertices[i1][0], input_vertices[i1][1], input_vertices[i1][2])
-//               < std::make_tuple(input_vertices[i2][0], input_vertices[i2][1], input_vertices[i2][2]);
-//    });
-//    indices.erase(std::unique(indices.begin(), indices.end(), [&input_vertices](size_t i1, size_t i2) {
-//        return std::make_tuple(input_vertices[i1][0], input_vertices[i1][1], input_vertices[i1][2])
-//               == std::make_tuple(input_vertices[i2][0], input_vertices[i2][1], input_vertices[i2][2]);
-//    }), indices.end());
-
     MatrixXs V_tmp(input_vertices.size(), 3), V_in;
     Eigen::MatrixXi F_tmp(input_faces.size(), 3), F_in;
     for (int i = 0; i < input_vertices.size(); i++)
@@ -213,14 +169,16 @@ void floatTetWild::collapsing(std::vector<Vector3>& input_vertices, std::vector<
 
 #ifdef FLOAT_TETWILD_USE_TBB
     std::vector<std::array<int, 2>> edges;
-    tbb::concurrent_vector<std::array<int, 2>> edges_tbb;
+    std::vector<size_t> edge_offsets(input_faces.size());
 
     const auto build_edges = [&](){
-        edges.clear();
-        edges.reserve(input_faces.size()*3);
-
-        edges_tbb.clear();
-        edges_tbb.reserve(input_faces.size()*3);
+        size_t edge_count = 0;
+        for (size_t i = 0; i < input_faces.size(); ++i) {
+            edge_offsets[i] = edge_count;
+            if (!f_is_removed[i])
+                edge_count += 3;
+        }
+        edges.resize(edge_count);
 
         tbb::parallel_for( size_t(0), input_faces.size(), [&](size_t f_id)
         {
@@ -231,16 +189,11 @@ void floatTetWild::collapsing(std::vector<Vector3>& input_vertices, std::vector<
                 std::array<int, 2> e = {{input_faces[f_id][j], input_faces[f_id][mod3(j + 1)]}};
                 if (e[0] > e[1])
                     std::swap(e[0], e[1]);
-                edges_tbb.push_back(e);
+                edges[edge_offsets[f_id] + j] = e;
             }
         });
 
-
-        edges.reserve(edges_tbb.size());
-        edges.insert(edges.end(), edges_tbb.begin(), edges_tbb.end());
-        assert(edges_tbb.size() == edges.size());
         tbb::parallel_sort(edges.begin(), edges.end());
-
         edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
     };
 #else
@@ -356,8 +309,7 @@ void floatTetWild::collapsing(std::vector<Vector3>& input_vertices, std::vector<
             }
         }
 
-        //real update
-//        std::unordered_set<int> n_v_ids;//get this info before real update for later usage
+#ifndef FLOAT_TETWILD_USE_TBB
         std::vector<int> n_v_ids;//get this info before real update for later usage
         for (int f_id:new_f_ids) {
             for (int j = 0; j < 3; j++) {
@@ -368,19 +320,18 @@ void floatTetWild::collapsing(std::vector<Vector3>& input_vertices, std::vector<
         vector_unique(n_v_ids);
 
         v_is_removed[v1_id] = true;
-        input_vertices[v2_id] = p;
         for (int f_id:n12_f_ids) {
             f_is_removed[f_id] = true;
-#ifndef FLOAT_TETWILD_USE_TBB
             for (int j = 0; j < 3; j++) {//rm conn_fs
                 if (input_faces[f_id][j] != v1_id) {
                     conn_fs[input_faces[f_id][j]].erase(f_id);
                 }
             }
-#endif
         }
+#endif
+        input_vertices[v2_id] = p;
         for (int f_id:conn_fs[v1_id]) {//add conn_fs
-            if (f_is_removed[f_id])
+            if (f_id == n12_f_ids[0] || f_id == n12_f_ids[1] || f_is_removed[f_id])
                 continue;
             conn_fs[v2_id].insert(f_id);
             for (int j = 0; j < 3; j++) {
@@ -401,45 +352,46 @@ void floatTetWild::collapsing(std::vector<Vector3>& input_vertices, std::vector<
     };
 
 #ifdef FLOAT_TETWILD_USE_TBB
-    tbb::atomic<int> cnt(0);
+    int cnt = 0;
     int cnt_suc = 0;
-    // tbb::atomic<int> fail_clean(0);
-    // tbb::atomic<int> fail_flip(0);
-    // tbb::atomic<int> fail_env(0);
 
     const int stopping = input_vertices.size()/10000.;
 
     std::vector<int> safe_set;
+    std::vector<std::array<int, 3>> removed;
+    std::mt19937 generator(42);
     do {
         build_edges();
-        Mesh::one_ring_edge_set(edges, v_is_removed, f_is_removed, conn_fs, input_vertices, safe_set);
+        Mesh::one_ring_edge_set(edges, v_is_removed, f_is_removed, conn_fs, input_vertices, safe_set,
+                                params.num_threads == 1 ? &generator : nullptr);
         cnt = 0;
+        removed.assign(safe_set.size(), {{-1, -1, -1}});
 
         tbb::parallel_for(size_t(0), safe_set.size(), [&](size_t i) {
-//        for (int i = 0; i < safe_set.size(); i++) {
             std::array<int, 2> &v_ids = edges[safe_set[i]];
-
-//            if (v_is_removed[v_ids[0]] || v_is_removed[v_ids[1]])
-//                return;
-
             std::vector<int> n12_f_ids;
             set_intersection(conn_fs[v_ids[0]], conn_fs[v_ids[1]], n12_f_ids);
 
             if (n12_f_ids.size() != 2)
                 return;
-//                continue;
 
             int res = remove_an_edge(v_ids[0], v_ids[1], n12_f_ids);
             if (res == SUC)
-                cnt++;
+                removed[i] = {{v_ids[0], n12_f_ids[0], n12_f_ids[1]}};
         });
-//        }
+
+        for (const auto& entry : removed) {
+            if (entry[0] < 0)
+                continue;
+            v_is_removed[entry[0]] = true;
+            f_is_removed[entry[1]] = true;
+            f_is_removed[entry[2]] = true;
+            ++cnt;
+        }
 
         //cleanup conn_fs
         tbb::parallel_for(size_t(0), conn_fs.size(), [&](size_t i) {
-//        for (int i = 0; i < conn_fs.size(); i++) {
             if (v_is_removed[i])
-//                continue;
                 return;
             std::vector<int> r_f_ids;
             for (int f_id: conn_fs[i]) {
@@ -448,7 +400,6 @@ void floatTetWild::collapsing(std::vector<Vector3>& input_vertices, std::vector<
             }
             for (int f_id:r_f_ids)
                 conn_fs[i].erase(f_id);
-//        }
         });
 
         cnt_suc += cnt;
@@ -615,108 +566,6 @@ void floatTetWild::swapping(std::vector<Vector3>& input_vertices, std::vector<Ve
 //        check_surface(input_vertices, input_faces, f_is_removed, tree, params);
     }
 
-    logger().debug("{}  faces are swapped!!", cnt);
-    return;
-
-    ///////////////////
-
-    for (int i = 0; i < input_faces.size(); i++) {//todo go over edges!!!
-        if(f_is_removed[i])
-            continue;
-
-        bool is_swapped = false;
-        for (int j = 0; j < 3; j++) {
-            int v_id = input_faces[i][j];
-            int v1_id = input_faces[i][mod3(j+1)];
-            int v2_id = input_faces[i][mod3(j+2)];
-
-            // manifold
-            std::vector<int> n12_f_ids;
-            set_intersection(conn_fs[v1_id], conn_fs[v2_id], n12_f_ids);
-            if (n12_f_ids.size() != 2) {
-                continue;
-            }
-            if (n12_f_ids[1] == i)
-                n12_f_ids = {n12_f_ids[1], n12_f_ids[0]};
-            int v3_id = -1;
-            for (int k = 0; k < 3; k++)
-                if (input_faces[n12_f_ids[1]][k] != v1_id && input_faces[n12_f_ids[1]][k] != v2_id) {
-                    v3_id = input_faces[n12_f_ids[1]][k];
-                    break;
-                }
-
-            // check quality
-            Scalar cos_a = get_angle_cos(input_vertices[v_id], input_vertices[v1_id], input_vertices[v2_id]);
-            Scalar cos_a1 = get_angle_cos(input_vertices[v3_id], input_vertices[v1_id], input_vertices[v2_id]);
-            std::array<Vector3, 2> old_nvs;
-            for (int f = 0; f < 2; f++) {
-                auto& a = input_vertices[input_faces[n12_f_ids[f]][0]];
-                auto& b = input_vertices[input_faces[n12_f_ids[f]][1]];
-                auto& c = input_vertices[input_faces[n12_f_ids[f]][2]];
-                old_nvs[f] = ((b - c).cross(a - c)).normalized();
-            }
-            if (cos_a > -0.999) {
-//                continue;
-                if (old_nvs[0].dot(old_nvs[1]) < 1-1e-6)//not coplanar
-                    continue;
-            }
-            Scalar cos_a_new = get_angle_cos(input_vertices[v1_id], input_vertices[v_id], input_vertices[v3_id]);
-            Scalar cos_a1_new = get_angle_cos(input_vertices[v2_id], input_vertices[v_id], input_vertices[v3_id]);
-            if (std::min(cos_a_new, cos_a1_new) <= std::min(cos_a, cos_a1))
-                continue;
-
-            // non flipping
-            auto f1_old = input_faces[n12_f_ids[0]];
-            auto f2_old = input_faces[n12_f_ids[1]];
-            for (int k = 0; k < 3; k++) {
-                if (input_faces[n12_f_ids[0]][k] == v2_id)
-                    input_faces[n12_f_ids[0]][k] = v3_id;
-                if (input_faces[n12_f_ids[1]][k] == v1_id)
-                    input_faces[n12_f_ids[1]][k] = v_id;
-            }
-            auto& old_nv = cos_a1 < cos_a ? old_nvs[0] : old_nvs[1];
-            bool is_filp = false;
-            for (int f_id:n12_f_ids) {
-                auto& a = input_vertices[input_faces[f_id][0]];
-                auto& b = input_vertices[input_faces[f_id][1]];
-                auto& c = input_vertices[input_faces[f_id][2]];
-                if (old_nv.dot(((b - c).cross(a - c)).normalized()) < 0) {
-                    is_filp = true;
-                    break;
-                }
-            }
-            if (is_filp) {
-                input_faces[n12_f_ids[0]] = f1_old;
-                input_faces[n12_f_ids[1]] = f2_old;
-                continue;
-            }
-
-            // non outside envelop
-            bool is_valid = true;
-            for(int f_id: n12_f_ids) {
-                if (is_out_envelope({{input_vertices[input_faces[f_id][0]], input_vertices[input_faces[f_id][1]],
-                                     input_vertices[input_faces[f_id][2]]}}, tree, params)) {
-                    is_valid = false;
-                    break;
-                }
-            }
-            if(!is_valid){
-                input_faces[n12_f_ids[0]] = f1_old;
-                input_faces[n12_f_ids[1]] = f2_old;
-                continue;
-            }
-
-            // real update
-            conn_fs[v1_id].erase(n12_f_ids[1]);
-            conn_fs[v2_id].erase(n12_f_ids[0]);
-            conn_fs[v_id].insert(n12_f_ids[1]);
-            conn_fs[v3_id].insert(n12_f_ids[0]);
-            is_swapped = true;
-            break;
-        }
-        if (is_swapped)
-            cnt++;
-    }
     logger().debug("{}  faces are swapped!!", cnt);
 }
 
@@ -951,21 +800,6 @@ void floatTetWild::check_surface(std::vector<Vector3>& input_vertices, std::vect
 }
 
 
-void floatTetWild::output_component(const std::vector<Vector3>& input_vertices, const std::vector<Vector3i>& input_faces,
-        const std::vector<int>& input_tags){
-    return;
-
-    Eigen::MatrixXd V(input_vertices.size(), 3);
-    for(int i=0;i<input_vertices.size();i++)
-        V.row(i) = input_vertices[i];
-
-    const int C = 2;
-    Eigen::MatrixXi F(std::count(input_tags.begin(), input_tags.end(), C), 3);
-    int cnt = 0;
-    for(int i=0;i<input_tags.size();i++){
-        if(input_tags[i] == C)
-            F.row(cnt++) = input_faces[i];
-    }
-
-    igl::writeOFF("comp.off", V, F);
-}
+// Retained as a no-op for compatibility.
+void floatTetWild::output_component(const std::vector<Vector3>&, const std::vector<Vector3i>&,
+        const std::vector<int>&) {}

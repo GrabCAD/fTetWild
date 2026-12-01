@@ -1,15 +1,71 @@
 /* This file is part of PyMesh. Copyright (c) 2015 by Qingnan Zhou */
 #include "MshLoader.h"
 
+#include <algorithm>
+#include <array>
+#include <cstring>
 #include <iostream>
+#include <limits>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 #include "Exception.h"
 
 using namespace PyMesh;
 
-MshLoader::MshLoader(const std::string& filename) {
+namespace {
+
+void read_binary_delimiter(std::istream& in) {
+    char ch;
+    while (in.get(ch)) {
+        if (ch == '\n')
+            return;
+        if (ch != ' ' && ch != '\t' && ch != '\r')
+            throw IOError("Expected a newline before binary mesh data.");
+    }
+    throw IOError("Unexpected end of file before binary mesh data.");
+}
+
+template <typename T>
+T read_binary(std::istream& in) {
+    T value;
+    if (!in.read(reinterpret_cast<char*>(&value), sizeof(value)))
+        throw IOError("Unexpected end of binary mesh data.");
+    return value;
+}
+
+std::vector<char> read_binary_records(std::istream& in, size_t count, size_t record_size) {
+    if (count > static_cast<size_t>(std::numeric_limits<std::streamsize>::max()) / record_size)
+        throw IOError("Binary mesh data is too large.");
+    std::vector<char> data(count * record_size);
+    if (!data.empty() && !in.read(data.data(), static_cast<std::streamsize>(data.size())))
+        throw IOError("Unexpected end of binary mesh data.");
+    return data;
+}
+
+template <typename T>
+T read_record_value(const char* data) {
+    T value;
+    std::memcpy(&value, data, sizeof(value));
+    return value;
+}
+
+size_t checked_index(int id, std::vector<bool>& seen) {
+    const size_t count = seen.size();
+    if (id <= 0 || static_cast<size_t>(id) > count)
+        throw IOError("Mesh record index is out of range.");
+    const size_t index = static_cast<size_t>(id - 1);
+    if (seen[index])
+        throw IOError("Duplicate mesh record index.");
+    seen[index] = true;
+    return index;
+}
+
+}
+
+MshLoader::MshLoader(const std::string& filename) :
+        m_binary(false), m_data_size(0), m_nodes_per_element(0), m_element_type(0) {
     std::ifstream fin(filename.c_str(), std::ios::in | std::ios::binary);
 
     if (!fin.is_open()) {
@@ -25,7 +81,8 @@ MshLoader::MshLoader(const std::string& filename) {
     fin >> buf;
     if (buf != "$MeshFormat") { throw INVALID_FORMAT; }
 
-    fin >> version >> type >> m_data_size;
+    if (!(fin >> version >> type >> m_data_size))
+        throw IOError("Invalid mesh format header.");
     m_binary = (type == 1);
 
     // Some sanity check.
@@ -40,9 +97,8 @@ MshLoader::MshLoader(const std::string& filename) {
 
     // Read in extra info from binary header.
     if (m_binary) {
-        int one;
-        eat_white_space(fin);
-        fin.read(reinterpret_cast<char*>(&one), sizeof(int));
+        read_binary_delimiter(fin);
+        const int one = read_binary<int>(fin);
         if (one != 1) {
             std::cerr << "Warning: binary msh file " << filename
                 << " is saved with different endianness than this machine."
@@ -66,11 +122,11 @@ MshLoader::MshLoader(const std::string& filename) {
             fin >> buf;
             if (buf != "$EndElements") { throw INVALID_FORMAT; }
         } else if (buf == "$NodeData") {
-            parse_node_field(fin);
+            parse_field(fin, m_node_fields);
             fin >> buf;
             if (buf != "$EndNodeData") { throw INVALID_FORMAT; }
         } else if (buf == "$ElementData") {
-            parse_element_field(fin);
+            parse_field(fin, m_element_fields);
             fin >> buf;
             if (buf != "$EndElementData") { throw INVALID_FORMAT; }
         } else if (fin.eof()) {
@@ -79,6 +135,10 @@ MshLoader::MshLoader(const std::string& filename) {
             parse_unknown_field(fin, buf);
         }
     }
+    const size_t num_nodes = static_cast<size_t>(m_nodes.size()) / 3;
+    for (Eigen::Index i = 0; i < m_elements.size(); ++i)
+        if (static_cast<size_t>(m_elements[i]) >= num_nodes)
+            throw IOError("Mesh element references a missing node.");
     fin.close();
 }
 
@@ -103,32 +163,33 @@ MshLoader::FieldNames MshLoader::get_element_field_names() const {
 }
 
 void MshLoader::parse_nodes(std::ifstream& fin) {
-    size_t num_nodes;
-    fin >> num_nodes;
+    size_t num_nodes = 0;
+    if (!(fin >> num_nodes) ||
+        num_nodes > static_cast<size_t>(std::numeric_limits<int>::max()) ||
+        num_nodes > static_cast<size_t>(std::numeric_limits<Eigen::Index>::max()) / 3)
+        throw IOError("Invalid mesh node count.");
     m_nodes.resize(num_nodes*3);
+    std::vector<bool> seen(num_nodes, false);
 
     if (m_binary) {
-        size_t num_bytes = (4+3*m_data_size) * num_nodes;
-        char* data = new char[num_bytes];
-        eat_white_space(fin);
-        fin.read(data, num_bytes);
+        const size_t record_size = sizeof(int) + 3 * sizeof(Float);
+        read_binary_delimiter(fin);
+        const auto data = read_binary_records(fin, num_nodes, record_size);
 
         for (size_t i=0; i<num_nodes; i++) {
-            int node_idx          = *reinterpret_cast<int*>  (&data[i*(4+3*m_data_size)]) - 1;
-            m_nodes[node_idx*3]   = *reinterpret_cast<Float*>(&data[i*(4+3*m_data_size) + 4]);
-            m_nodes[node_idx*3+1] = *reinterpret_cast<Float*>(&data[i*(4+3*m_data_size) + 4 + m_data_size]);
-            m_nodes[node_idx*3+2] = *reinterpret_cast<Float*>(&data[i*(4+3*m_data_size) + 4 + 2*m_data_size]);
+            const char* record = data.data() + i * record_size;
+            const size_t node_idx = checked_index(read_record_value<int>(record), seen);
+            for (size_t j=0; j<3; ++j)
+                m_nodes[node_idx*3+j] = read_record_value<Float>(record + sizeof(int) + j * sizeof(Float));
         }
-
-        delete [] data;
     } else {
-        int node_idx;
         for (size_t i=0; i<num_nodes; i++) {
-            fin >> node_idx;
-            node_idx -= 1;
-            fin >> m_nodes[node_idx*3]
-                >> m_nodes[node_idx*3+1]
-                >> m_nodes[node_idx*3+2];
+            int id;
+            if (!(fin >> id))
+                throw IOError("Invalid mesh node record.");
+            const size_t node_idx = checked_index(id, seen);
+            if (!(fin >> m_nodes[node_idx*3] >> m_nodes[node_idx*3+1] >> m_nodes[node_idx*3+2]))
+                throw IOError("Invalid mesh node coordinates.");
         }
     }
     if (!m_nodes.allFinite()) {
@@ -138,107 +199,59 @@ void MshLoader::parse_nodes(std::ifstream& fin) {
 }
 
 void MshLoader::parse_elements(std::ifstream& fin) {
-    size_t num_elements;
-    fin >> num_elements;
+    size_t num_elements = 0;
+    if (!(fin >> num_elements))
+        throw IOError("Invalid mesh element count.");
 
-    // Tmp storage of elements;
-    std::vector<int> triangle_element_idx;
-    std::vector<int> triangle_elements;
-    std::vector<int> quad_element_idx;
-    std::vector<int> quad_elements;
-    std::vector<int> tet_element_idx;
-    std::vector<int> tet_elements;
-    std::vector<int> hex_element_idx;
-    std::vector<int> hex_elements;
-
-    auto get_element_storage = [&](int elem_type) -> std::vector<int>* {
-        switch (elem_type) {
-            case 2:
-                return &triangle_elements;
-            case 3:
-                return &quad_elements;
-            case 4:
-                return &tet_elements;
-            case 5:
-                return &hex_elements;
-            default:
-                throw IOError("Unsupported element type encountered");
-        };
-    };
-
-    auto get_element_idx_storage = [&](int elem_type) -> std::vector<int>* {
-        switch (elem_type) {
-            case 2:
-                return &triangle_element_idx;
-            case 3:
-                return &quad_element_idx;
-            case 4:
-                return &tet_element_idx;
-            case 5:
-                return &hex_element_idx;
-            default:
-                throw IOError("Unsupported element type encountered");
-        };
-    };
+    std::array<std::vector<int>, 4> elements_by_type;
 
     size_t nodes_per_element;
-    int glob_elem_type = -1;
 
     if (m_binary) {
-        eat_white_space(fin);
-        int elem_read = 0;
+        read_binary_delimiter(fin);
+        size_t elem_read = 0;
         while (elem_read < num_elements) {
-            // Parse element header.
-            int elem_type, num_elems, num_tags;
-            fin.read((char*)&elem_type, sizeof(int));
-            fin.read((char*)&num_elems, sizeof(int));
-            fin.read((char*)&num_tags, sizeof(int));
+            const int elem_type = read_binary<int>(fin);
+            const int num_elems = read_binary<int>(fin);
+            const int num_tags = read_binary<int>(fin);
+            if (num_elems <= 0 || static_cast<size_t>(num_elems) > num_elements - elem_read || num_tags < 0)
+                throw IOError("Invalid binary mesh element block.");
             nodes_per_element = num_nodes_per_elem_type(elem_type);
-            std::vector<int>& elements = *get_element_storage(elem_type);
-            std::vector<int>& element_idx = *get_element_idx_storage(elem_type);
+            std::vector<int>& elements = elements_by_type[elem_type - 2];
 
-            for (size_t i=0; i<num_elems; i++) {
-                int elem_idx;
-                fin.read((char*)&elem_idx, sizeof(int));
-                elem_idx -= 1;
-                element_idx.push_back(elem_idx);
+            for (int i=0; i<num_elems; i++) {
+                read_binary<int>(fin);
 
-                // Eat up tags.
-                for (size_t j=0; j<num_tags; j++) {
-                    int tag;
-                    fin.read((char*)&tag, sizeof(int));
-                }
+                for (int j=0; j<num_tags; j++)
+                    read_binary<int>(fin);
 
-                // Element values.
                 for (size_t j=0; j<nodes_per_element; j++) {
-                    int idx;
-                    fin.read((char*)&idx, sizeof(int));
+                    const int idx = read_binary<int>(fin);
+                    if (idx <= 0)
+                        throw IOError("Invalid mesh element node index.");
                     elements.push_back(idx-1);
                 }
             }
 
-            elem_read += num_elems;
+            elem_read += static_cast<size_t>(num_elems);
         }
     } else {
         for (size_t i=0; i<num_elements; i++) {
-            // Parse per element header
             int elem_num, elem_type, num_tags;
-            fin >> elem_num >> elem_type >> num_tags;
-            for (size_t j=0; j<num_tags; j++) {
+            if (!(fin >> elem_num >> elem_type >> num_tags) || num_tags < 0)
+                throw IOError("Invalid mesh element record.");
+            for (int j=0; j<num_tags; j++) {
                 int tag;
-                fin >> tag;
+                if (!(fin >> tag))
+                    throw IOError("Invalid mesh element tag.");
             }
             nodes_per_element = num_nodes_per_elem_type(elem_type);
-            std::vector<int>& elements = *get_element_storage(elem_type);
-            std::vector<int>& element_idx = *get_element_idx_storage(elem_type);
+            std::vector<int>& elements = elements_by_type[elem_type - 2];
 
-            elem_num -= 1;
-            element_idx.push_back(elem_num);
-
-            // Parse node idx.
             for (size_t j=0; j<nodes_per_element; j++) {
                 int idx;
-                fin >> idx;
+                if (!(fin >> idx) || idx <= 0)
+                    throw IOError("Invalid mesh element node index.");
                 elements.push_back(idx-1); // msh index starts from 1.
             }
         }
@@ -247,7 +260,6 @@ void MshLoader::parse_elements(std::ifstream& fin) {
     auto copy_to_array = [&](
             const std::vector<int>& elements,
             const int nodes_per_element) {
-        const size_t num_elements = elements.size() / nodes_per_element;
         if (elements.size() % nodes_per_element != 0) {
             throw IOError("Parsing elements failed!");
         }
@@ -256,158 +268,105 @@ void MshLoader::parse_elements(std::ifstream& fin) {
         m_nodes_per_element = nodes_per_element;
     };
 
-    if (!tet_elements.empty()) {
-        copy_to_array(tet_elements, 4);
+    if (!elements_by_type[2].empty()) {
+        copy_to_array(elements_by_type[2], 4);
         m_element_type = 4;
-    } else if (!hex_elements.empty()) {
-        copy_to_array(hex_elements, 8);
+    } else if (!elements_by_type[3].empty()) {
+        copy_to_array(elements_by_type[3], 8);
         m_element_type = 5;
-    } else if (!triangle_elements.empty()) {
-        copy_to_array(triangle_elements, 3);
+    } else if (!elements_by_type[0].empty()) {
+        copy_to_array(elements_by_type[0], 3);
         m_element_type = 2;
-    } else if (!quad_elements.empty()) {
-        copy_to_array(quad_elements, 4);
+    } else if (!elements_by_type[1].empty()) {
+        copy_to_array(elements_by_type[1], 4);
         m_element_type = 3;
     } else {
         // 0 elements, use triangle by default.
         m_element_type = 2;
+        m_nodes_per_element = 3;
     }
 }
 
-void MshLoader::parse_node_field(std::ifstream& fin) {
-    size_t num_string_tags;
-    size_t num_real_tags;
-    size_t num_int_tags;
-
-    fin >> num_string_tags;
-    std::string* str_tags = new std::string[num_string_tags];
+void MshLoader::parse_field(std::ifstream& fin, FieldMap& fields) {
+    size_t num_string_tags = 0;
+    if (!(fin >> num_string_tags))
+        throw IOError("Invalid mesh field string tags.");
+    if (num_string_tags == 0)
+        throw INVALID_FORMAT;
+    std::string fieldname;
     for (size_t i=0; i<num_string_tags; i++) {
-        eat_white_space(fin);
-        if (fin.peek() == '\"') {
-            // Handle field name between quoates.
-            char buf[128];
-            fin.get(); // remove the quote at the beginning.
-            fin.getline(buf, 128, '\"');
-            str_tags[i] = std::string(buf);
-        } else {
-            fin >> str_tags[i];
+        std::string tag;
+        fin >> std::ws;
+        if (fin.peek() == '"') {
+            fin.get();
+            if (!std::getline(fin, tag, '"'))
+                throw IOError("Invalid mesh field string tag.");
+        } else if (!(fin >> tag)) {
+            throw IOError("Invalid mesh field string tag.");
         }
+        if (i == 0)
+            fieldname = std::move(tag);
     }
 
-    fin >> num_real_tags;
-    Float* real_tags = new Float[num_real_tags];
-    for (size_t i=0; i<num_real_tags; i++)
-        fin >> real_tags[i];
+    size_t num_real_tags = 0;
+    if (!(fin >> num_real_tags))
+        throw IOError("Invalid mesh field real tags.");
+    for (size_t i=0; i<num_real_tags; i++) {
+        Float tag;
+        if (!(fin >> tag))
+            throw IOError("Invalid mesh field real tag.");
+    }
 
-    fin >> num_int_tags;
-    int* int_tags = new int[num_int_tags];
-    for (size_t i=0; i<num_int_tags; i++)
-        fin >> int_tags[i];
+    size_t num_int_tags = 0;
+    if (!(fin >> num_int_tags))
+        throw IOError("Invalid mesh field integer tags.");
+    if (num_int_tags < 3)
+        throw INVALID_FORMAT;
+    int num_components = 0;
+    int num_entries = 0;
+    for (size_t i=0; i<num_int_tags; i++) {
+        int tag;
+        if (!(fin >> tag))
+            throw IOError("Invalid mesh field integer tag.");
+        if (i == 1)
+            num_components = tag;
+        else if (i == 2)
+            num_entries = tag;
+    }
+    if (num_components <= 0 || num_entries < 0 ||
+        static_cast<size_t>(num_entries) >
+            static_cast<size_t>(std::numeric_limits<Eigen::Index>::max()) / static_cast<size_t>(num_components))
+        throw IOError("Invalid mesh field dimensions.");
 
-    if (num_string_tags <= 0 || num_int_tags <= 2) { throw INVALID_FORMAT; }
-    std::string fieldname = str_tags[0];
-    int num_components = int_tags[1];
-    int num_entries = int_tags[2];
-    VectorF field(num_entries * num_components);
-
-    delete [] str_tags;
-    delete [] real_tags;
-    delete [] int_tags;
-
+    const size_t components = static_cast<size_t>(num_components);
+    const size_t entries = static_cast<size_t>(num_entries);
+    if (components > (std::numeric_limits<size_t>::max() - sizeof(int)) / sizeof(Float))
+        throw IOError("Mesh field record is too large.");
+    VectorF field(entries * components);
+    std::vector<bool> seen(entries, false);
     if (m_binary) {
-        size_t num_bytes = (num_components * m_data_size + 4) * num_entries;
-        char* data = new char[num_bytes];
-        eat_white_space(fin);
-        fin.read(data, num_bytes);
-        for (size_t i=0; i<num_entries; i++) {
-            int node_idx = *reinterpret_cast<int*>(&data[i*(4+num_components*m_data_size)]);
-            node_idx -= 1;
-            size_t base_idx = i*(4+num_components*m_data_size) + 4;
-            for (size_t j=0; j<num_components; j++) {
-                field[node_idx * num_components + j] = *reinterpret_cast<Float*>(&data[base_idx+j*m_data_size]);
-            }
+        const size_t record_size = sizeof(int) + components * sizeof(Float);
+        read_binary_delimiter(fin);
+        const auto data = read_binary_records(fin, entries, record_size);
+        for (size_t i=0; i<entries; i++) {
+            const char* record = data.data() + i * record_size;
+            const size_t index = checked_index(read_record_value<int>(record), seen);
+            for (size_t j=0; j<components; j++)
+                field[index * components + j] =
+                    read_record_value<Float>(record + sizeof(int) + j * sizeof(Float));
         }
-        delete [] data;
     } else {
-        int node_idx;
-        for (size_t i=0; i<num_entries; i++) {
-            fin >> node_idx;
-            node_idx -= 1;
-            for (size_t j=0; j<num_components; j++) {
-                fin >> field[node_idx * num_components + j];
-            }
+        for (size_t i=0; i<entries; i++) {
+            int id;
+            if (!(fin >> id))
+                throw IOError("Invalid mesh field record.");
+            const size_t index = checked_index(id, seen);
+            for (size_t j=0; j<components; j++)
+                if (!(fin >> field[index * components + j]))
+                    throw IOError("Invalid mesh field value.");
         }
     }
-
-    m_node_fields[fieldname] = field;
-}
-
-void MshLoader::parse_element_field(std::ifstream& fin) {
-    size_t num_string_tags;
-    size_t num_real_tags;
-    size_t num_int_tags;
-
-    fin >> num_string_tags;
-    std::string* str_tags = new std::string[num_string_tags];
-    for (size_t i=0; i<num_string_tags; i++) {
-        eat_white_space(fin);
-        if (fin.peek() == '\"') {
-            // Handle field name between quoates.
-            char buf[128];
-            fin.get(); // remove the quote at the beginning.
-            fin.getline(buf, 128, '\"');
-            str_tags[i] = std::string(buf);
-        } else {
-            fin >> str_tags[i];
-        }
-    }
-
-    fin >> num_real_tags;
-    Float* real_tags = new Float[num_real_tags];
-    for (size_t i=0; i<num_real_tags; i++)
-        fin >> real_tags[i];
-
-    fin >> num_int_tags;
-    int* int_tags = new int[num_int_tags];
-    for (size_t i=0; i<num_int_tags; i++)
-        fin >> int_tags[i];
-
-    if (num_string_tags <= 0 || num_int_tags <= 2) { throw INVALID_FORMAT; }
-    std::string fieldname = str_tags[0];
-    int num_components = int_tags[1];
-    int num_entries = int_tags[2];
-    VectorF field(num_entries * num_components);
-
-    delete [] str_tags;
-    delete [] real_tags;
-    delete [] int_tags;
-
-    if (m_binary) {
-        size_t num_bytes = (num_components * m_data_size + 4) * num_entries;
-        char* data = new char[num_bytes];
-        eat_white_space(fin);
-        fin.read(data, num_bytes);
-        for (size_t i=0; i<num_entries; i++) {
-            int elem_idx = *reinterpret_cast<int*>(&data[i*(4+num_components*m_data_size)]);
-            elem_idx -= 1;
-            size_t base_idx = i*(4+num_components*m_data_size) + 4;
-            for (size_t j=0; j<num_components; j++) {
-                field[elem_idx * num_components + j] = *reinterpret_cast<Float*>(&data[base_idx+j*m_data_size]);
-            }
-        }
-        delete [] data;
-    } else {
-        int elem_idx;
-        for (size_t i=0; i<num_entries; i++) {
-            fin >> elem_idx;
-            elem_idx -= 1;
-            for (size_t j=0; j<num_components; j++) {
-                fin >> field[elem_idx * num_components + j];
-            }
-        }
-    }
-
-    m_element_fields[fieldname] = field;
+    fields[fieldname] = std::move(field);
 }
 
 void MshLoader::parse_unknown_field(std::ifstream& fin,
@@ -416,18 +375,11 @@ void MshLoader::parse_unknown_field(std::ifstream& fin,
     std::string endmark = fieldname.substr(0,1) + "End"
         + fieldname.substr(1,fieldname.size()-1);
 
-    std::string buf("");
-    while (buf != endmark && !fin.eof()) {
-        fin >> buf;
-    }
-}
-
-void MshLoader::eat_white_space(std::ifstream& fin) {
-    char next = fin.peek();
-    while (next == '\n' || next == ' ' || next == '\t' || next == '\r') {
-        fin.get();
-        next = fin.peek();
-    }
+    std::string buf;
+    while (fin >> buf)
+        if (buf == endmark)
+            return;
+    throw IOError("Unterminated mesh section: " + fieldname);
 }
 
 int MshLoader::num_nodes_per_elem_type(int elem_type) {

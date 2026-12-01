@@ -87,7 +87,28 @@ conda install -c conda-forge mpir
 
 **Note Windows** The executable needs that the file `mpir.dll` is in the same directiory of `FloatTetwild_bin.exe`. Once you compliled the code, copy `mpir.dll` (e.g., `<conda_dir>\Library\bin`) to the directoy containing `FloatTetwild_bin.exe`.
 
+If MSVC reports a runtime-library mismatch with the bundled static Geogram,
+configure all targets with the static runtime. With CMake 3.15 or newer, add
+these arguments when configuring from PowerShell:
+
+```powershell
+'-DCMAKE_POLICY_DEFAULT_CMP0091=NEW' '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
+```
+
 **Note** if cmake cannot find gmp you need to export the envirnement variable `GMP_INC` and `GMP_LIB` to the folder where you installed (e.g., `<conda_dir>\Library\include` for `GMP_INC` and `<conda_dir>\Library\lib` for `GMP_LIB`).
+
+For faster repeat CMake configurations with already populated dependencies, set
+`FLOAT_TETWILD_SKIP_DOWNLOAD=ON`. This skips download and update checks,
+including dependency version checks. Disable it when dependencies are missing
+or their pinned versions change.
+
+The build uses the bundled, reduced libigl and Geogram copies in
+`src/external/trimmed`. These contain the components used by this project,
+not the complete upstream APIs or optional modules. The bundled Eigen source
+is complete. Other dependencies are still needed. See
+[src/external/trimmed/README.md](src/external/trimmed/README.md) for versions
+and maintenance notes. A parent project must not supply its own libigl or
+Geogram targets.
 
 - Check the installation:
 
@@ -102,7 +123,11 @@ This command should show a list of fTetWild parameters.
 
 The inputs of our software are triangle surface meshes in `.off/.obj/.stl/.ply` format.
 
-We support `.mesh/.msh` format output. The default output format is `.msh` with minimum dihedral angle recorded as element scalar field, which can be visualized by software [Gmsh](http://gmsh.info/). You can use `PyMesh::MshLoader` and `PyMesh::MshSaver` in `pymesh/` for read and write `.msh` meshes.
+We support `.mesh/.msh` format output. The default output format is `.msh` with minimum dihedral angle recorded as element scalar field, which can be visualized by software [Gmsh](http://gmsh.info/). The Gmsh 2.2 reader and writer are available as `PyMesh::MshLoader` in `<floattetwild/MshLoader.h>` and `floatTetWild::PyMesh::MshSaver` in `<floattetwild/MshSaver.h>`.
+
+The reader supports ASCII and binary files with eight-byte floating-point data.
+Node IDs and IDs within each data field must be unique and span 1 through the
+number of records, though records may appear in any order.
 
 
 ### Features
@@ -128,7 +153,7 @@ Our mesher stops optimizing the mesh when maximum energy is smaller than filteri
 Our mesher stops optimizing the mesh when the maximum number of passes is reached. The default number is 80.
 
 - Sizing field
-Users can provide a background tetmesh in .msh format with vertex scalar field values stored. The scalar field values is used for controlling edge length. The scalars inside an element of the background mesh are linearly interpolated.
+Users can provide a background tetmesh in .msh format with a vertex scalar field named `values`. The scalar field values are used for controlling edge length. The scalars inside an element of the background mesh are linearly interpolated.
 
 💡 [Here](https://drive.google.com/file/d/1qp0iAnfGGj-NK-zkVVsvfvkG7JcZ1vNU/view?usp=sharing) is an example including input surface mesh, background mesh and output tetmeshes with/without sizing control.
 
@@ -167,8 +192,17 @@ Options:
   --use-input-for-wn          Use input surface for winding number.
   --bg-mesh TEXT:FILE         Background mesh for sizing field (.msh file).
   --epsr-tags TEXT:FILE       List of envelope size for each input faces.
-  --max-threads UINT          Maximum number of threads used
+  --max-threads UINT          Limit TBB, Geogram and winding-number query threads
 ```
+
+With TBB enabled, `--max-threads 1` uses reproducible ordering for meshing.
+Repeated runs with the same executable, input, and options produce the same mesh;
+timings and logs still vary. Results may differ across builds or platforms, and
+multithreaded runs are not guaranteed to be deterministic.
+
+The thread limit applies to TBB, Geogram, and winding-number query evaluation.
+Some libigl preprocessing and hierarchy-building routines create their own
+worker threads, so it is not a strict limit on the process's total thread count.
 
 ## Acknowledgements
 
