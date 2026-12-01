@@ -105,12 +105,3 @@ endfunction()
 #            GIT_TAG        bde8780ec848fa71c1294a0af50347e968b19493
 #            )
 #endfunction()
-
-
-## exact envelope
-function(float_tetwild_download_exact_envelope)
-    float_tetwild_download_project(exact_envelope
-            GIT_REPOSITORY https://github.com/wangbolun300/fast-envelope
-            GIT_TAG        520ee04b6c69a802db31d1fd3a3e6e382d10ef98
-            )
-endfunction()

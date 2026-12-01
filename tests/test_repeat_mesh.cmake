@@ -4,6 +4,13 @@ set(input "${test_dir}/input.off")
 file(WRITE "${input}" "OFF\n4 4 0\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n3 0 2 1\n3 0 1 3\n3 0 3 2\n3 1 2 3\n")
 
 execute_process(
+    COMMAND "${MESHER}" -i "${input}" --epsr-tags "${input}"
+    RESULT_VARIABLE removed_result OUTPUT_VARIABLE removed_stdout ERROR_VARIABLE removed_stderr)
+if("${removed_result}" STREQUAL "0" OR NOT "${removed_stdout}${removed_stderr}" MATCHES "--epsr-tags")
+    message(FATAL_ERROR "Mesher did not reject the removed exact-envelope option:\n${removed_stdout}\n${removed_stderr}")
+endif()
+
+execute_process(
     COMMAND "${MESHER}" -i "${input}" --max-threads 0
     RESULT_VARIABLE invalid_result OUTPUT_VARIABLE invalid_stdout ERROR_VARIABLE invalid_stderr)
 if("${invalid_result}" STREQUAL "0" OR NOT invalid_stderr MATCHES "--max-threads")

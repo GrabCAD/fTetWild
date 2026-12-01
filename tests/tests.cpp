@@ -24,6 +24,38 @@
 
 using namespace floatTetWild;
 
+TEST_CASE("rational arithmetic preserves exact double inputs and truncates output", "[rational]") {
+    using triwild::Rational;
+    const Rational tenth = Rational(1) / Rational(10);
+    const double rounded_tenth = 0.1;
+    REQUIRE(Rational(rounded_tenth) > tenth);
+    REQUIRE(tenth.to_double() == std::nextafter(rounded_tenth, 0.0));
+    REQUIRE((-tenth).to_double() == -std::nextafter(rounded_tenth, 0.0));
+    REQUIRE((Rational(1) / Rational(3) * Rational(3)) == Rational(1));
+    REQUIRE((Rational(1e100) + Rational(1) - Rational(1e100)) == Rational(1));
+    const double denorm = std::numeric_limits<double>::denorm_min();
+    REQUIRE(Rational(denorm).to_double() == denorm);
+    REQUIRE((Rational(denorm) / Rational(2)).to_double() == 0.0);
+    const Rational near_overflow = Rational(std::numeric_limits<double>::max()) +
+                                   Rational(std::ldexp(1.0, std::numeric_limits<double>::max_exponent -
+                                                            std::numeric_limits<double>::digits - 1));
+    REQUIRE(near_overflow.to_double() == std::numeric_limits<double>::max());
+    REQUIRE((-near_overflow).to_double() == -std::numeric_limits<double>::max());
+    REQUIRE(std::isinf((Rational(std::numeric_limits<double>::max()) * Rational(2)).to_double()));
+    REQUIRE_THROWS_AS(Rational(std::numeric_limits<double>::infinity()), std::invalid_argument);
+}
+
+TEST_CASE("AMIPS handles a thin nondegenerate tetrahedron", "[rational]") {
+    GEO::initialize();
+    const double height = 1e-14;
+    const std::array<Scalar, 12> vertices = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, height};
+    REQUIRE(AMIPS_energy_aux(vertices) > 1e8);
+    const double expected = std::cbrt(27.0 / 16.0) * (2 + height * height) /
+                            std::pow(height, 2.0 / 3.0);
+    REQUIRE(AMIPS_energy(vertices) == Catch::Approx(expected).epsilon(1e-12));
+}
+
+
 TEST_CASE("mesh loader reads reordered binary records and field names", "[mesh]") {
     const bool binary = GENERATE(false, true);
     const bool long_name = GENERATE(false, true);
@@ -565,6 +597,36 @@ TEST_CASE("compressed Geogram mesh round-trips", "[mesh]") {
     REQUIRE(std::remove(path.c_str()) == 0);
 }
 
+TEST_CASE("Geogram initializes surface mesh readers", "[mesh]") {
+    GEO::initialize();
+    const std::vector<std::pair<std::string, std::string>> inputs = {
+        {"off", "OFF\n3 1 0\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n"},
+        {"obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"},
+        {"ply", "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\n"
+                "property float y\nproperty float z\nelement face 1\n"
+                "property list uchar int vertex_indices\nend_header\n"
+                "0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n"},
+        {"stl", "solid test\nfacet normal 0 0 1\nouter loop\n"
+                "vertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\n"
+                "endloop\nendfacet\nendsolid test\n"}
+    };
+    for (const auto& input : inputs) {
+        INFO(input.first);
+        const std::string path = std::string(TEST_OUTPUT_DIR) + "/surface-reader." + input.first;
+        {
+            std::ofstream out(path);
+            REQUIRE(out.is_open());
+            out << input.second;
+            REQUIRE(out.good());
+        }
+        GEO::Mesh mesh;
+        REQUIRE(GEO::mesh_load(path, mesh));
+        REQUIRE(mesh.vertices.nb() == 3);
+        REQUIRE(mesh.facets.nb() == 1);
+        REQUIRE(std::remove(path.c_str()) == 0);
+    }
+}
+
 TEST_CASE("input mesh import preserves face attributes", "[mesh]") {
     GEO::initialize();
     std::vector<Vector3> vertices = {
@@ -573,17 +635,9 @@ TEST_CASE("input mesh import preserves face attributes", "[mesh]") {
     };
     std::vector<Vector3i> faces = {Vector3i(0, 1, 2), Vector3i(3, 4, 5)};
     std::vector<int> flags = {10, 20};
-    std::vector<double> epsr = {0.1, 0.2};
     GEO::Mesh input;
 
-    SECTION("integer flags") {
-        MeshIO::load_mesh(vertices, faces, input, flags);
-    }
-    SECTION("integer and envelope flags") {
-        MeshIO::load_mesh(vertices, faces, input, flags, epsr);
-        for (size_t i = 0; i < faces.size(); ++i)
-            REQUIRE(epsr[i] == Catch::Approx(flags[i] == 10 ? 0.1 : 0.2));
-    }
+    MeshIO::load_mesh(vertices, faces, input, flags);
 
     REQUIRE(vertices.size() == 6);
     REQUIRE(faces.size() == 2);
@@ -594,33 +648,21 @@ TEST_CASE("input mesh import preserves face attributes", "[mesh]") {
     }
 }
 
-TEST_CASE("input mesh import leaves mismatched attributes unchanged", "[mesh]") {
+TEST_CASE("input mesh import leaves mismatched flags unchanged", "[mesh]") {
     GEO::initialize();
-    const bool invalid_flags = GENERATE(true, false);
     std::vector<Vector3> vertices = {
         Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0),
         Vector3(10, 0, 0), Vector3(11, 0, 0), Vector3(10, 1, 0)
     };
     std::vector<Vector3i> faces = {Vector3i(0, 1, 2), Vector3i(3, 4, 5)};
-    std::vector<int> flags = invalid_flags ? std::vector<int>{99} : std::vector<int>{10, 20};
-    std::vector<double> epsr = invalid_flags ? std::vector<double>{0.1, 0.2} : std::vector<double>{0.25};
+    std::vector<int> flags = {99};
     GEO::Mesh input;
 
-    MeshIO::load_mesh(vertices, faces, input, flags, epsr);
+    MeshIO::load_mesh(vertices, faces, input, flags);
 
     REQUIRE(vertices.size() == 6);
     REQUIRE(faces.size() == 2);
-    if (invalid_flags) {
-        REQUIRE(flags == std::vector<int>{99});
-        REQUIRE(epsr.size() == 2);
-        for (size_t i = 0; i < faces.size(); ++i)
-            REQUIRE(epsr[i] == Catch::Approx(vertices[faces[i][0]][0] < 5 ? 0.1 : 0.2));
-    } else {
-        REQUIRE(epsr == std::vector<double>{0.25});
-        REQUIRE(flags.size() == 2);
-        for (size_t i = 0; i < faces.size(); ++i)
-            REQUIRE(flags[i] == (vertices[faces[i][0]][0] < 5 ? 10 : 20));
-    }
+    REQUIRE(flags == std::vector<int>{99});
 }
 
 TEST_CASE("single-thread Delaunay construction is repeatable", "[mesh]") {
@@ -639,9 +681,6 @@ TEST_CASE("single-thread Delaunay construction is repeatable", "[mesh]") {
     first.params.num_threads = 1;
     REQUIRE(first.params.init(tree.get_sf_diag()));
     second.params = first.params;
-#ifdef NEW_ENVELOPE
-    tree.init_sf_tree(vertices, faces, first.params.eps);
-#endif
     std::vector<bool> inserted;
     FloatTetDelaunay::tetrahedralize(vertices, faces, tree, first, inserted);
     FloatTetDelaunay::tetrahedralize(vertices, faces, tree, second, inserted);
@@ -693,9 +732,6 @@ TEST_CASE("single-thread simplification is repeatable within a process", "[mesh]
     Parameters params;
     params.num_threads = 1;
     REQUIRE(params.init(tree.get_sf_diag()));
-#ifdef NEW_ENVELOPE
-    tree.init_sf_tree(first_vertices, first_faces, params.eps);
-#endif
 
     simplify(first_vertices, first_faces, first_tags, tree, params, false);
     simplify(second_vertices, second_faces, second_tags, tree, params, false);
@@ -722,9 +758,6 @@ TEST_CASE("parallel simplification keeps removal flags and connectivity consiste
     Parameters params;
     params.num_threads = 4;
     REQUIRE(params.init(tree.get_sf_diag()));
-#ifdef NEW_ENVELOPE
-    tree.init_sf_tree(vertices, faces, params.eps);
-#endif
     std::vector<bool> removed_vertices(vertices.size(), false);
     std::vector<bool> removed_faces(faces.size(), false);
     std::vector<std::unordered_set<int>> connectivity(vertices.size());

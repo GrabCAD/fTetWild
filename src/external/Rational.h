@@ -9,167 +9,78 @@
 #ifndef TRIWILD_RATIONAL_H
 #define TRIWILD_RATIONAL_H
 
-#include <gmp.h>
-#include <iostream>
+#include <boost/multiprecision/cpp_int.hpp>
+#include <cmath>
+#include <limits>
+#include <ostream>
+#include <stdexcept>
+#include <utility>
 
 namespace triwild {
-
-    class Rational {//https://cs.nyu.edu/acsys/cvc3/releases/1.5/doc/rational-gmp_8cpp-source.html
+    class Rational {
     public:
-        mpq_t value;
-        void canonicalize() {
-            mpq_canonicalize(value);
-        }
-        int get_sign() {
-            return mpq_sgn(value);
-        }
+        Rational() = default;
+        Rational(double value) : value_(from_double(value)) {}
 
-        Rational() {
-            mpq_init(value);
-            mpq_set_d(value, 0);
+        void canonicalize() {}
+        int get_sign() const { return value_.sign(); }
+
+        Rational& operator=(double value) {
+            value_ = from_double(value);
+            return *this;
         }
 
-        Rational(double d) {
-            mpq_init(value);
-            mpq_set_d(value, d);
-//            canonicalize();
-        }
-
-        Rational(const mpq_t &v_) {
-            mpq_init(value);
-            mpq_set(value, v_);
-//            canonicalize();
-        }
-
-        Rational(const Rational &other) {
-            mpq_init(value);
-            mpq_set(value, other.value);
-        }
-
-        ~Rational() {
-            mpq_clear(value);
-        }
-
-//        //+, - another point
-//        Rational operator+(const Rational &r) const {
-//            Rational r_out;
-//            mpq_add(r_out.value, value, r.value);
-//            return r_out;
-//        }
-//
-//        Rational operator-(const Rational &r) const {
-//            Rational r_out;
-//            mpq_sub(r_out.value, value, r.value);
-//            return r_out;
-//        }
-//
-//        //*, / double/rational
-//        Rational operator*(const Rational &r) const {
-//            Rational r_out;
-//            mpq_mul(r_out.value, value, r.value);
-//            return r_out;
-//        }
-//
-//        Rational operator/(const Rational &r) const {
-//            Rational r_out;
-//            mpq_div(r_out.value, value, r.value);
-//            return r_out;
-//        }
-//
-//        //=
-//        void operator=(const Rational &r) {
-//            mpq_set(value, r.value);
-//        }
-
-
-        friend Rational operator-(const Rational& x) {
-            Rational r_out;
-            mpq_neg(r_out.value, x.value);
-            return r_out;
-        }
-
-        friend Rational operator+(const Rational& x, const Rational& y) {
-            Rational r_out;
-            mpq_add(r_out.value, x.value, y.value);
-            return r_out;
-        }
-
-        friend Rational operator-(const Rational& x, const Rational& y) {
-            Rational r_out;
-            mpq_sub(r_out.value, x.value, y.value);
-            return r_out;
-        }
-
-        friend Rational operator*(const Rational& x, const Rational& y) {
-            Rational r_out;
-            mpq_mul(r_out.value, x.value, y.value);
-            return r_out;
-        }
-
-        friend Rational operator/(const Rational& x, const Rational& y) {
-            Rational r_out;
-            mpq_div(r_out.value, x.value, y.value);
-            return r_out;
-        }
+        friend Rational operator-(const Rational& x) { return Rational(-x.value_); }
+        friend Rational operator+(const Rational& x, const Rational& y) { return Rational(x.value_ + y.value_); }
+        friend Rational operator-(const Rational& x, const Rational& y) { return Rational(x.value_ - y.value_); }
+        friend Rational operator*(const Rational& x, const Rational& y) { return Rational(x.value_ * y.value_); }
+        friend Rational operator/(const Rational& x, const Rational& y) { return Rational(x.value_ / y.value_); }
 
         friend Rational pow(const Rational& x, int p) {
-            Rational r_out = x;
-            for (int i = 1; i < std::abs(p); i++) {
-                r_out = r_out * x;
+            Rational result = x;
+            for (int i = 1; i < std::abs(p); ++i)
+                result = result * x;
+            return p < 0 ? Rational(1) / result : result;
+        }
+
+        friend bool operator<(const Rational& x, const Rational& y) { return x.value_ < y.value_; }
+        friend bool operator>(const Rational& x, const Rational& y) { return x.value_ > y.value_; }
+        friend bool operator<=(const Rational& x, const Rational& y) { return x.value_ <= y.value_; }
+        friend bool operator>=(const Rational& x, const Rational& y) { return x.value_ >= y.value_; }
+        friend bool operator==(const Rational& x, const Rational& y) { return x.value_ == y.value_; }
+        friend bool operator!=(const Rational& x, const Rational& y) { return x.value_ != y.value_; }
+
+        double to_double() const {
+            // Match mpq_get_d's truncation toward zero for finite results.
+            double result = value_.convert_to<double>();
+            if (std::isinf(result)) {
+                const boost::multiprecision::cpp_int limit =
+                    boost::multiprecision::cpp_int(1) << std::numeric_limits<double>::max_exponent;
+                if (value_ < limit && value_ > -limit)
+                    result = std::copysign(std::numeric_limits<double>::max(), result);
+            } else if (result != 0) {
+                const boost::multiprecision::cpp_rational converted(result);
+                if ((result > 0 && converted > value_) || (result < 0 && converted < value_))
+                    result = std::nextafter(result, 0.0);
             }
-            if (p < 0)
-                return 1 / r_out;
-            return r_out;
+            return result == 0 ? 0.0 : result;
         }
 
-        Rational& operator=(const Rational& x) {
-            if (this == &x) return *this;
-            mpq_set(value, x.value);
-            return *this;
+        friend std::ostream& operator<<(std::ostream& os, const Rational& value) {
+            return os << value.to_double();
         }
 
-        Rational& operator=(const double x) {
-            mpq_set_d(value, x);
-//            canonicalize();
-            return *this;
+    private:
+        explicit Rational(boost::multiprecision::cpp_rational value) : value_(std::move(value)) {}
+
+        static boost::multiprecision::cpp_rational from_double(double value) {
+            if (!std::isfinite(value))
+                throw std::invalid_argument("Rational requires a finite value");
+            return boost::multiprecision::cpp_rational(value);
         }
 
-        //> < ==
-        friend bool operator<(const Rational &r, const Rational &r1) {
-            return mpq_cmp(r.value, r1.value) < 0;
-        }
-
-        friend bool operator>(const Rational &r, const Rational &r1) {
-            return mpq_cmp(r.value, r1.value) > 0;
-        }
-
-        friend bool operator<=(const Rational &r, const Rational &r1) {
-            return mpq_cmp(r.value, r1.value) <= 0;
-        }
-
-        friend bool operator>=(const Rational &r, const Rational &r1) {
-            return mpq_cmp(r.value, r1.value) >= 0;
-        }
-
-        friend bool operator==(const Rational &r, const Rational &r1) {
-            return mpq_equal(r.value, r1.value);
-        }
-
-        friend bool operator!=(const Rational &r, const Rational &r1) {
-            return !mpq_equal(r.value, r1.value);
-        }
-
-        //to double
-        double to_double() {
-            return mpq_get_d(value);
-        }
-
-        //<<
-        friend std::ostream &operator<<(std::ostream &os, const Rational &r) {
-            os << mpq_get_d(r.value);
-            return os;
-        }
+        boost::multiprecision::cpp_rational value_;
     };
 }
 
-#endif //TRIWILD_RATIONAL_H
+#endif // TRIWILD_RATIONAL_H

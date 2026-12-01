@@ -28,23 +28,21 @@
 namespace floatTetWild {
 namespace {
 
-template <typename T>
-bool store_face_attribute(GEO::Mesh& input, const char* name, const std::vector<T>& values)
+bool store_face_attribute(GEO::Mesh& input, const char* name, const std::vector<int>& values)
 {
     if (values.size() != input.facets.nb())
         return false;
-    GEO::Attribute<T> attribute(input.facets.attributes(), name);
+    GEO::Attribute<int> attribute(input.facets.attributes(), name);
     for (int i = 0; i < (int)input.facets.nb(); ++i)
         attribute[i] = values[i];
     return true;
 }
 
-template <typename T>
-void restore_face_attribute(GEO::Mesh& input, const char* name, std::vector<T>& values)
+void restore_face_attribute(GEO::Mesh& input, const char* name, std::vector<int>& values)
 {
     values.clear();
     values.resize(input.facets.nb());
-    GEO::Attribute<T> attribute(input.facets.attributes(), name);
+    GEO::Attribute<int> attribute(input.facets.attributes(), name);
     for (int i = 0; i < (int)input.facets.nb(); ++i)
         values[i] = attribute[i];
 }
@@ -67,11 +65,9 @@ void prepare_input_mesh(GEO::Mesh& input,
                         std::vector<Vector3>& points,
                         std::vector<Vector3i>& faces,
                         std::vector<int>& flags,
-                        std::vector<double>* epsr_flags,
                         bool triangulate)
 {
     const bool has_flags = store_face_attribute(input, "bbflags", flags);
-    const bool has_epsr = epsr_flags && store_face_attribute(input, "eflags", *epsr_flags);
 
     if (triangulate && !input.facets.are_simplices()) {
         mesh_repair(input,
@@ -81,8 +77,6 @@ void prepare_input_mesh(GEO::Mesh& input,
     GEO::mesh_reorder(input, GEO::MESH_ORDER_MORTON);
     if (has_flags)
         restore_face_attribute(input, "bbflags", flags);
-    if (has_epsr)
-        restore_face_attribute(input, "eflags", *epsr_flags);
     extract_input_mesh(input, points, faces);
 }
 
@@ -90,22 +84,20 @@ bool load_input_file(const std::string& path,
                      std::vector<Vector3>& points,
                      std::vector<Vector3i>& faces,
                      GEO::Mesh& input,
-                     std::vector<int>& flags,
-                     std::vector<double>* epsr_flags)
+                     std::vector<int>& flags)
 {
     logger().debug("Loading mesh at {}...", path);
     input.clear(false, false);
     if (!GEO::mesh_load(path, input))
         return false;
-    prepare_input_mesh(input, points, faces, flags, epsr_flags, true);
+    prepare_input_mesh(input, points, faces, flags, true);
     return true;
 }
 
 void load_input_data(std::vector<Vector3>& points,
                      std::vector<Vector3i>& faces,
                      GEO::Mesh& input,
-                     std::vector<int>& flags,
-                     std::vector<double>* epsr_flags)
+                     std::vector<int>& flags)
 {
     logger().debug("Loading mesh from data...");
     input.clear(false, false);
@@ -121,7 +113,7 @@ void load_input_data(std::vector<Vector3>& points,
         for (int lv = 0; lv < 3; ++lv)
             input.facets.set_vertex(c, lv, faces[c](lv));
 
-    prepare_input_mesh(input, points, faces, flags, epsr_flags, false);
+    prepare_input_mesh(input, points, faces, flags, false);
 }
 
 template <typename Element>
@@ -303,17 +295,7 @@ bool MeshIO::load_mesh(const std::string&     path,
                        GEO::Mesh&             input,
                        std::vector<int>&      flags)
 {
-    return load_input_file(path, points, faces, input, flags, nullptr);
-}
-
-bool MeshIO::load_mesh(const std::string&     path,
-                           std::vector<Vector3>&  points,
-                           std::vector<Vector3i>& faces,
-                           GEO::Mesh&             input,
-                           std::vector<int>&      flags,
-                           std::vector<double>& epsr_flags)
-{
-    return load_input_file(path, points, faces, input, flags, &epsr_flags);
+    return load_input_file(path, points, faces, input, flags);
 }
 
 void MeshIO::load_mesh(std::vector<Vector3>&  points,
@@ -321,15 +303,7 @@ void MeshIO::load_mesh(std::vector<Vector3>&  points,
                        GEO::Mesh&             input,
                        std::vector<int>&      flags)
 {
-    load_input_data(points, faces, input, flags, nullptr);
-}
-
-void MeshIO::load_mesh(std::vector<Vector3>&  points,
-                       std::vector<Vector3i>& faces,
-                       GEO::Mesh&             input,
-                       std::vector<int>&      flags,
-                       std::vector<double>& epsr_flags) {
-    load_input_data(points, faces, input, flags, &epsr_flags);
+    load_input_data(points, faces, input, flags);
 }
 
 void MeshIO::write_mesh(const std::string&      path,

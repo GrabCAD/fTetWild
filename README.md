@@ -70,23 +70,6 @@ cmake ..
 make
 ```
 
-You may need to install `gmp` before compiling the code. You can install it via
-
-- [homebrew](https://brew.sh/) on mac:
-```bash
-brew install gmp
-```
-- Package manager on Unix:
-```
-sudo apt-get install gmp
-```
-- [Conda](https://anaconda.org) on Windows:
-```
-conda install -c conda-forge mpir
-```
-
-**Note Windows** The executable needs that the file `mpir.dll` is in the same directiory of `FloatTetwild_bin.exe`. Once you compliled the code, copy `mpir.dll` (e.g., `<conda_dir>\Library\bin`) to the directoy containing `FloatTetwild_bin.exe`.
-
 If MSVC reports a runtime-library mismatch with the bundled static Geogram,
 configure all targets with the static runtime. With CMake 3.15 or newer, add
 these arguments when configuring from PowerShell:
@@ -95,7 +78,19 @@ these arguments when configuring from PowerShell:
 '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW' '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
 ```
 
-**Note** if cmake cannot find gmp you need to export the envirnement variable `GMP_INC` and `GMP_LIB` to the folder where you installed (e.g., `<conda_dir>\Library\include` for `GMP_INC` and `<conda_dir>\Library\lib` for `GMP_LIB`).
+Exact rational arithmetic uses the bundled Boost.Multiprecision subset in
+`src/external/cpp_rational`; GMP and MPIR are not required.
+The optional exact-envelope mode, its `--epsr-tags` switch, and the
+per-face-envelope `MeshIO::load_mesh` overloads have been removed; the
+sampled envelope check remains.
+`triwild::Rational` no longer exposes GMP's `mpq_t` representation; callers
+that used that internal representation must migrate to the rational operations.
+
+Removing GMP does not make the project copyleft-free. fTetWild is MPL-2.0;
+the Geogram build includes LM7 mesh I/O, whose directory contains an
+LGPL-3.0-or-later notice referring to LM6.
+Eigen contains LGPL code in its complete source tree.
+Review the individual notices and distribution requirements for your use.
 
 For faster repeat CMake configurations with already populated dependencies, set
 `FLOAT_TETWILD_SKIP_DOWNLOAD=ON`. This skips download and update checks,
@@ -191,7 +186,6 @@ Options:
   --use-general-wn            Use general winding number.
   --use-input-for-wn          Use input surface for winding number.
   --bg-mesh TEXT:FILE         Background mesh for sizing field (.msh file).
-  --epsr-tags TEXT:FILE       List of envelope size for each input faces.
   --max-threads UINT          Limit TBB, Geogram and winding-number query threads
 ```
 

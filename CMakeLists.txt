@@ -43,8 +43,11 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(FLOAT_TETWILD_ENABLE_TBB         "Enable TBB"                    ON)
 option(FLOAT_TETWILD_USE_FLOAT          "Use floats instead of double"  OFF)
 option(FLOAT_TETWILD_WITH_SANITIZERS    "Use sanitizers"                OFF)
-option(FLOAT_TETWILD_WITH_EXACT_ENVELOPE    "Use exact envelope"        OFF)
 option(FLOAT_TETWILD_SKIP_DOWNLOAD "Use existing fTetWild dependencies without checking versions" OFF)
+
+if(FLOAT_TETWILD_WITH_EXACT_ENVELOPE)
+	message(FATAL_ERROR "Exact envelope support has been removed; unset FLOAT_TETWILD_WITH_EXACT_ENVELOPE")
+endif()
 
 if(FLOAT_TETWILD_SKIP_DOWNLOAD)
 	message(STATUS "Using existing fTetWild dependencies without checking versions")
@@ -80,11 +83,6 @@ include(FloatTetwildDependencies)
 ################################################################################
 # FloatTetwild library
 ################################################################################
-
-find_package(GMPfTetWild)
-IF(NOT ${GMP_FOUND})
-	MESSAGE(FATAL_ERROR "Cannot find GMP")
-ENDIF()
 
 # find_package(MPFR)
 # IF(NOT ${MPFR_FOUND})
@@ -122,7 +120,9 @@ if(FLOAT_TETWILD_USE_FLOAT)
 	target_compile_definitions(${PROJECT_NAME} PUBLIC -DFLOAT_TETWILD_USE_FLOAT)
 endif()
 
-target_include_directories(${PROJECT_NAME} SYSTEM PUBLIC ${GMP_INCLUDE_DIRS})
+target_include_directories(${PROJECT_NAME} SYSTEM PUBLIC
+	${CMAKE_CURRENT_SOURCE_DIR}/src/external/cpp_rational/include)
+target_compile_definitions(${PROJECT_NAME} PUBLIC BOOST_MP_STANDALONE)
 
 target_link_libraries(${PROJECT_NAME}
 	PUBLIC
@@ -133,19 +133,12 @@ target_link_libraries(${PROJECT_NAME}
 		Threads::Threads
 #		fast_winding_number
 		json
-		${GMP_LIBRARIES}
 		# ${MPFR_LIBRARIES}
 )
 if(FLOAT_TETWILD_ENABLE_TBB)
 	target_link_libraries(${PROJECT_NAME} PUBLIC tbb::tbb)
 	target_compile_definitions(${PROJECT_NAME} PUBLIC FLOAT_TETWILD_USE_TBB)
 endif()
-
-if(FLOAT_TETWILD_WITH_EXACT_ENVELOPE)
-	target_link_libraries(${PROJECT_NAME} PUBLIC FastEnvelope)
-	target_compile_definitions(${PROJECT_NAME} PUBLIC NEW_ENVELOPE)
-endif()
-
 
 ################################################################################
 # FloatTetwild binary

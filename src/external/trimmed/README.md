@@ -10,14 +10,12 @@ APIs or optional features.
 * Geogram: `b613750341a6cdd31ae8df80ecfc26ac7ca1a6ad`
 
 The libigl copy contains the transitive source/header includes used by
-fTetWild, its tests and the exact-envelope source, plus complete Eigen source
-and predicates.
+fTetWild and its tests, plus complete Eigen source and predicates.
 The Geogram copy keeps the library and build inputs but omits applications,
-graphics, and disabled optional third-party modules. Upstream license files
-and notices are retained in the corresponding trees.
-
+graphics, image APIs and codecs, and disabled optional third-party modules.
+Upstream license files and notices are retained in the corresponding trees.
 The copied Geogram CMake files omit unused parameterization, xatlas, Poisson
-reconstruction, independent mesh and image processing tools, optional
+reconstruction, independent mesh processing tools, optional
 TetGen/Triangle adapters, gzip-stream wrappers, and unused zlib convenience
 functions. The input/output and geometry functions used by fTetWild remain.
 

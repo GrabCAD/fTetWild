@@ -246,13 +246,6 @@ int main(int argc, char** argv)
       .add_option("--bg-mesh", background_mesh, "Background mesh for sizing field (.msh file).")
       ->check(CLI::ExistingFile);
 
-#ifdef NEW_ENVELOPE
-    std::string epsr_tags;
-    command_line
-      .add_option("--epsr-tags", epsr_tags, "List of envelope size for each input faces.")
-      ->check(CLI::ExistingFile);
-#endif
-
 #ifdef LIBIGL_WITH_TETGEN
     command_line.add_flag("--tetgen", run_tet_gen, "run tetgen too. (optional)");
 #endif
@@ -335,7 +328,6 @@ int main(int argc, char** argv)
     std::vector<Vector3>  input_vertices;
     std::vector<Vector3i> input_faces;
     std::vector<int>      input_tags;
-    //    std::vector<double> input_epsr_tags;
 
     if (!params.tag_path.empty()) {
         input_tags.reserve(input_faces.size());
@@ -348,17 +340,6 @@ int main(int argc, char** argv)
             fin.close();
         }
     }
-
-#ifdef NEW_ENVELOPE
-    if (!epsr_tags.empty()) {
-        std::ifstream fin(epsr_tags);
-        std::string   line;
-        while (std::getline(fin, line)) {
-            params.input_epsr_tags.push_back(std::stod(line));
-        }
-        fin.close();
-    }
-#endif
 
     /// set envelope
     igl::Timer               timer;
@@ -386,17 +367,8 @@ int main(int argc, char** argv)
         // To disable the recent modification of using input for wn, use meshes.clear();
     }
     else {
-#ifdef NEW_ENVELOPE
-        if (!MeshIO::load_mesh(params.input_path,
-                               input_vertices,
-                               input_faces,
-                               sf_mesh,
-                               input_tags,
-                               params.input_epsr_tags)) {
-#else
         if (!MeshIO::load_mesh(
               params.input_path, input_vertices, input_faces, sf_mesh, input_tags)) {
-#endif
             logger().error("Unable to load mesh at {}", params.input_path);
             MeshIO::write_mesh(output_mesh_name, mesh, false);
             return EXIT_FAILURE;
@@ -415,14 +387,6 @@ int main(int argc, char** argv)
     if (!params.init(tree.get_sf_diag())) {
         return EXIT_FAILURE;
     }
-
-#ifdef NEW_ENVELOPE
-    if (!epsr_tags.empty())
-        tree.init_sf_tree(
-          input_vertices, input_faces, params.input_epsr_tags, params.bbox_diag_length);
-    else
-        tree.init_sf_tree(input_vertices, input_faces, params.eps);
-#endif
 
 #ifdef LIBIGL_WITH_TETGEN
     if (run_tet_gen) {
