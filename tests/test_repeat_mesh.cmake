@@ -34,6 +34,21 @@ if(NOT hash_1 STREQUAL hash_2)
     message(FATAL_ERROR "Repeated single-thread meshes differ: ${hash_1} != ${hash_2}")
 endif()
 
+set(output "${test_dir}/default-filter.msh")
+set(tracked_surface "${output}__tracked_surface.stl")
+file(REMOVE "${output}" "${tracked_surface}")
+execute_process(
+    COMMAND "${MESHER}" -i "${input}" -o "${output}"
+        --max-threads 1 --max-its 0 --no-binary
+    RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+if(NOT "${result}" STREQUAL "0" OR NOT EXISTS "${output}")
+    message(FATAL_ERROR "Default filtering failed (${result}):\n${stdout}\n${stderr}")
+endif()
+if(EXISTS "${tracked_surface}")
+    message(FATAL_ERROR "Default filtering unexpectedly wrote ${tracked_surface}")
+endif()
+
 file(REMOVE "${input}" "${test_dir}/output-1.msh" "${test_dir}/output-2.msh"
             "${test_dir}/output-1.msh_.csv" "${test_dir}/output-2.msh_.csv"
-            "${test_dir}/output-1.msh__sf.obj" "${test_dir}/output-2.msh__sf.obj")
+            "${test_dir}/output-1.msh__sf.obj" "${test_dir}/output-2.msh__sf.obj"
+            "${output}" "${output}_.csv" "${output}__sf.obj")
