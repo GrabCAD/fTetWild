@@ -24,6 +24,9 @@ set(SOURCES
 
 	FloatTetwild.h
 	FloatTetwild.cpp
+	FloatTetwildInternal.h
+	fTetWildRun.h
+	fTetWildRun.cpp
 
 	FloatTetDelaunay.h
 	FloatTetDelaunay.cpp

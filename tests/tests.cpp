@@ -2,6 +2,7 @@
 #include <floattetwild/MeshIO.hpp>
 #include <floattetwild/FloatTetDelaunay.h>
 #include <floattetwild/FloatTetwild.h>
+#include <floattetwild/fTetWildRun.h>
 #include <floattetwild/Exception.h>
 #include <floattetwild/LocalOperations.h>
 #include <floattetwild/MshLoader.h>
@@ -11,6 +12,7 @@
 #include <floattetwild/VertexSmoothing.h>
 #include <catch2/catch_all.hpp>
 #include <geogram/basic/geofile.h>
+#include <geogram/basic/process.h>
 #include <geogram/mesh/mesh_io.h>
 #include <cstdio>
 #include <cstdlib>
@@ -823,4 +825,57 @@ TEST_CASE("single-thread meshing is repeatable within a process", "[mesh]") {
                        second_vertices.data()));
     REQUIRE(std::equal(first_tets.data(), first_tets.data() + first_tets.size(),
                        second_tets.data()));
+}
+
+TEST_CASE("fTetWildRun returns and exports the same tetrahedral mesh", "[mesh][wrapper]") {
+    GEO::initialize();
+    const auto previous_threads = GEO::Process::max_threads();
+    const auto previous_level = logger().level();
+    Eigen::MatrixXf vertices(3, 4);
+    vertices << 0, 1, 0, 0,
+                0, 0, 1, 0,
+                0, 0, 0, 1;
+    Eigen::Matrix3Xi faces(3, 4);
+    faces << 0, 0, 0, 1,
+             2, 1, 3, 2,
+             1, 3, 2, 3;
+    const std::string name = std::string(TEST_OUTPUT_DIR) + "/wrapper-test";
+    const auto first = fTetWildRun(vertices, faces, 0.4, name, true, 1);
+    REQUIRE(GEO::Process::max_threads() == previous_threads);
+    REQUIRE(logger().level() == previous_level);
+    const auto second = fTetWildRun(vertices, faces, 0.4, "", false, 1);
+    REQUIRE(first.first.rows() == 3);
+    REQUIRE(first.first.cols() > 0);
+    REQUIRE(first.second.cols() > 0);
+    REQUIRE(first.second.minCoeff() >= 0);
+    REQUIRE(first.second.maxCoeff() < first.first.cols());
+    REQUIRE(first.first == second.first);
+    REQUIRE(first.second == second.second);
+
+    ::PyMesh::MshLoader output(name + ".msh");
+    REQUIRE(output.get_nodes_per_element() == 4);
+    REQUIRE(output.get_nodes().size() == first.first.size());
+    REQUIRE(output.get_elements().size() == first.second.size());
+    REQUIRE(output.is_element_field("color"));
+    for (Eigen::Index i = 0; i < first.first.size(); ++i)
+        REQUIRE(static_cast<float>(output.get_nodes()[i]) == first.first.data()[i]);
+    for (Eigen::Index i = 0; i < first.second.size(); ++i)
+        REQUIRE(output.get_elements()[i] == first.second.data()[i]);
+    GEO::Mesh boundary;
+    REQUIRE(GEO::mesh_load(name + "_boundary.obj", boundary));
+    REQUIRE(boundary.facets.nb() > 0);
+    REQUIRE(std::remove((name + ".msh").c_str()) == 0);
+    REQUIRE(std::remove((name + "_boundary.obj").c_str()) == 0);
+}
+
+TEST_CASE("fTetWildRun rejects malformed inputs", "[mesh][wrapper]") {
+    Eigen::MatrixXf vertices = Eigen::MatrixXf::Zero(3, 4);
+    Eigen::Matrix3Xi faces = Eigen::Matrix3Xi::Zero(3, 1);
+    REQUIRE_THROWS_AS(fTetWildRun(vertices, faces, 0.1, "", true, 0), std::invalid_argument);
+    REQUIRE_THROWS_AS(fTetWildRun(vertices, faces, 0.0), std::invalid_argument);
+    faces(1, 0) = 4;
+    REQUIRE_THROWS_AS(fTetWildRun(vertices, faces), std::invalid_argument);
+    faces(1, 0) = 0;
+    vertices.resize(2, 4);
+    REQUIRE_THROWS_AS(fTetWildRun(vertices, faces), std::invalid_argument);
 }

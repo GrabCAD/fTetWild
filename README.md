@@ -118,6 +118,16 @@ This command should show a list of fTetWild parameters.
 
 The inputs of our software are triangle surface meshes in `.off/.obj/.stl/.ply` format.
 
+For in-memory use, include `<floattetwild/fTetWildRun.h>` and link `FloatTetwild`.
+`fTetWildRun` accepts 3-by-N float vertices and 3-by-F integer triangle indices,
+and returns 3-by-N float vertices and 4-by-T integer tetrahedron indices. A
+nonempty output name also writes `<name>.msh` and `<name>_boundary.obj`.
+Set `max_threads` to 1 for repeatable output. Invalid inputs, meshing failures,
+and output-file opening failures raise exceptions. `Quiet` suppresses fTetWild logger messages, but
+initialization and parameter reporting may still write to standard output.
+The wrapper temporarily changes Geogram's process-wide thread limit and the
+fTetWild logger level; do not call it concurrently with other meshing work.
+
 We support `.mesh/.msh` format output. The default output format is `.msh` with minimum dihedral angle recorded as element scalar field, which can be visualized by software [Gmsh](http://gmsh.info/). The Gmsh 2.2 reader and writer are available as `PyMesh::MshLoader` in `<floattetwild/MshLoader.h>` and `floatTetWild::PyMesh::MshSaver` in `<floattetwild/MshSaver.h>`.
 
 The reader supports ASCII and binary files with eight-byte floating-point data.

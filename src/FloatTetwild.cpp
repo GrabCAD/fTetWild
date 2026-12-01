@@ -20,16 +20,17 @@
 #include <floattetwild/Logger.hpp>
 #include <floattetwild/MeshIO.hpp>
 #include <floattetwild/Types.hpp>
+#include "FloatTetwildInternal.h"
 #include <fstream>
 
 namespace floatTetWild {
 
-int tetrahedralization(GEO::Mesh&       sf_mesh,
-                       Parameters       params,
-                       Eigen::MatrixXd& V,
-                       Eigen::MatrixXi& T,
-                       int              boolean_op,
-                       bool             skip_simplify)
+int tetrahedralization_impl(GEO::Mesh& sf_mesh,
+                           Parameters params,
+                           Mesh& mesh,
+                           int boolean_op,
+                           bool skip_simplify,
+                           bool correct_orientation)
 {
     if (!sf_mesh.facets.are_simplices()) {
         GEO::mesh_repair(
@@ -64,7 +65,6 @@ int tetrahedralization(GEO::Mesh&       sf_mesh,
     /////////////////////////////////////////////////
     // STEP 1: Preprocessing (mesh simplification) //
     /////////////////////////////////////////////////
-    Mesh mesh;
     mesh.params = params;
 
     igl::Timer timer;
@@ -139,6 +139,9 @@ int tetrahedralization(GEO::Mesh&       sf_mesh,
     // STEP 5: Interior extraction //
     /////////////////////////////////
 
+    if (correct_orientation)
+        correct_tracked_surface_orientation(mesh, tree);
+
     timer.start();
     if (boolean_op < 0) {
 //        filter_outside(mesh);
@@ -173,8 +176,6 @@ int tetrahedralization(GEO::Mesh&       sf_mesh,
     logger().info("winding number {}s", timer.getElapsedTimeInSec());
     logger().info("");
 
-    MeshIO::extract_volume_mesh(mesh, V, T, false);
-
     if (!params.log_path.empty()) {
         std::ofstream fout(params.log_path + "_" + params.postfix + ".csv");
         if (fout) {
@@ -188,6 +189,20 @@ int tetrahedralization(GEO::Mesh&       sf_mesh,
     }
 
     return 0;
+}
+
+int tetrahedralization(GEO::Mesh& sf_mesh,
+                       Parameters params,
+                       Eigen::MatrixXd& V,
+                       Eigen::MatrixXi& T,
+                       int boolean_op,
+                       bool skip_simplify)
+{
+    Mesh mesh;
+    const int result = tetrahedralization_impl(sf_mesh, params, mesh, boolean_op, skip_simplify, false);
+    if (result == 0)
+        MeshIO::extract_volume_mesh(mesh, V, T, false);
+    return result;
 }
 
 }  // namespace floatTetWild
